@@ -1,4 +1,10 @@
 [package]
 name = "desert-rail"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+futures-lite = "2.6"
+raw-window-handle = "0.6"
+wgpu = { version = "0.20.1", default-features = false, features = ["wgsl", "glsl"] }

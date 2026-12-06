@@ -10,9 +10,12 @@ pub struct Dune {
 impl Dune {
     pub fn new(origin: i64, segment: i32, side: f32) -> Self {
         let seed = (origin / 20 + i64::from(segment)).rem_euclid(65_536) as f32;
+        let z = segment as f32 * 20.0 + (seed * 1.74 + side).sin() * 8.0;
+        let station = crate::route::Fork::from_position(origin, z).station();
+        let setback = if side > 0.0 { (1.0 - (z - station.z).abs() / 44.0).max(0.0) * 17.0 } else { 0.0 };
         Self {
-            x: side * (44.0 + (seed * 3.78).cos() * 12.0),
-            z: segment as f32 * 20.0 + (seed * 1.74 + side).sin() * 8.0,
+            x: side * (44.0 + (seed * 3.78).cos() * 12.0 + setback),
+            z,
             peak: 5.3 + (seed * 2.56 + side).sin() * 3.7,
         }
     }

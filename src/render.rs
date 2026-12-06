@@ -1,14 +1,16 @@
 use crate::{DeleteObject, FillRect, Handle, Point, Rect, SelectObject, wide};
 use crate::terrain::{self, Dune, DUNE_COLUMNS, DUNE_ROWS};
-use crate::game::{Action, BENCH_X, BENCH_Z, DECK, Game, PUMP_PRICE, House, SiteKind, STEPS, Zombie, DAY_LENGTH, WAGON_LENGTH, WAGON_METAL, WAGON_WOOD};
+use crate::game::{Action, BENCH_X, BENCH_Z, DECK, Game, PUMP_PRICE, House, SiteKind, STEPS, Zombie, DAY_LENGTH, WAGON_LENGTH};
+
+use crate::route::{FORK_LENGTH, Route, Station, Wagon, Furniture};
+use crate::ui::{self, Page, Ui};
 
 #[link(name = "gdi32")]
 unsafe extern "system" {
     fn CreateSolidBrush(color: u32) -> Handle;
-    fn GetStockObject(index: i32) -> Handle;
-    fn Polygon(dc: Handle, points: *const Point, count: i32) -> i32;
     fn SetTextColor(dc: Handle, color: u32) -> u32;
     fn SetBkMode(dc: Handle, mode: i32) -> i32;
+    fn GetTextExtentPoint32W(dc: Handle, text: *const u16, count: i32, size: *mut Point) -> i32;
     fn TextOutW(dc: Handle, x: i32, y: i32, text: *const u16, count: i32) -> i32;
     fn CreateFontW(height: i32, width: i32, escape: i32, orientation: i32,
         weight: i32, italic: u32, underline: u32, strike: u32, charset: u32,
@@ -20,7 +22,6 @@ pub(crate) type Vertex = [f32; 3];
 const INK: Color = [27, 35, 38];
 const WHITE: Color = [255, 242, 211];
 const GOLD: Color = [249, 183, 81];
-const SAND: Color = [194, 143, 94];
 
 fn rgb([r, g, b]: Color) -> u32 { u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16) }
 
@@ -28,7 +29,7 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     std::array::from_fn(|i| (f32::from(a[i]) * (1.0 - t) + f32::from(b[i]) * t) as u8)
 }
 
-fn rect(dc: Handle, x: i32, y: i32, w: i32, h: i32, color: Color) {
+pub(crate) fn rect(dc: Handle, x: i32, y: i32, w: i32, h: i32, color: Color) {
     unsafe {
         let brush = CreateSolidBrush(rgb(color));
         FillRect(dc, &Rect { left: x, top: y, right: x + w, bottom: y + h }, brush);
@@ -36,100 +37,106 @@ fn rect(dc: Handle, x: i32, y: i32, w: i32, h: i32, color: Color) {
     }
 }
 
-fn label(dc: Handle, x: i32, y: i32, size: i32, color: Color, text: &str) {
-    let text = wide(text);
+fn with_font<T>(dc: Handle, size: i32, draw: impl FnOnce() -> T) -> T {
     unsafe {
         let font = CreateFontW(-size, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
         let old = SelectObject(dc, font);
-        SetTextColor(dc, rgb(color));
-        SetBkMode(dc, 1);
-        TextOutW(dc, x, y, text.as_ptr(), (text.len() - 1) as i32);
+        let result = draw();
         SelectObject(dc, old);
         DeleteObject(font);
+        result
     }
 }
 
-struct Face {
-    points: Vec<Point>,
-    depth: f32,
-    color: Color,
+pub(crate) fn label(dc: Handle, x: i32, y: i32, size: i32, color: Color, text: &str) {
+    let text = wide(text);
+    with_font(dc, size, || unsafe {
+        SetTextColor(dc, rgb(color));
+        SetBkMode(dc, 1);
+        TextOutW(dc, x, y, text.as_ptr(), (text.len() - 1) as i32);
+    });
+}
+
+pub(crate) fn label_width(dc: Handle, size: i32, text: &str) -> i32 {
+    let text = wide(text);
+    with_font(dc, size, || unsafe {
+        let mut size = Point::default();
+        GetTextExtentPoint32W(dc, text.as_ptr(), (text.len() - 1) as i32, &mut size);
+        size.x
+    })
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct DrawVertex {
+    pub position: Vertex,
+    pub normal: Vertex,
+    pub color: [f32; 4],
+}
+
+impl DrawVertex {
+    pub(crate) fn new(position: Vertex, normal: Vertex, [r, g, b]: Color) -> Self {
+        Self { position, normal, color: [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 0.0] }
+    }
 }
 
 pub(crate) struct Scene {
     pub(crate) eye: Vertex,
-    pub(crate) sin: f32,
-    pub(crate) cos: f32,
-    pub(crate) pitch_sin: f32,
-    pub(crate) pitch_cos: f32,
-    width: f32,
-    height: f32,
+    pub(crate) angles: [f32; 4],
     pub(crate) focal: f32,
-    faces: Vec<Face>,
-    storm: f32,
-    darkness: f32,
-    pub(crate) mesh: Option<Vec<([Vertex; 3], Color, Vertex)>>,
+    track_transform: Option<(f32, f32, f32, f32)>,
+    pub(crate) vertices: Vec<DrawVertex>,
 }
 
 impl Scene {
-    pub(crate) fn new(game: &Game, w: i32, h: i32) -> Self {
+    pub(crate) fn new(game: &Game, w: u32, h: u32, vertices: Vec<DrawVertex>) -> Self {
         let (sin, cos) = game.yaw.sin_cos();
         let (pitch_sin, pitch_cos) = game.pitch.sin_cos();
         let eye = if game.aboard {
             let radius = 16.0;
-            [-sin * pitch_cos * radius, 3.0 - pitch_sin * radius,
+            [game.train_x() - sin * pitch_cos * radius, 3.0 - pitch_sin * radius,
                 game.train - cos * pitch_cos * radius]
         } else {
             [game.x, game.eye_height(), game.z]
         };
-        Self { eye, sin, cos, pitch_sin, pitch_cos, width: w as f32, height: h as f32,
-            focal: (h as f32 * 0.83).min(w as f32 * 0.95), faces: Vec::new(), storm: game.storm(), darkness: game.darkness(), mesh: None }
+        Self {
+            eye, angles: [sin, cos, pitch_sin, pitch_cos],
+            focal: (h as f32 * 0.83).min(w as f32 * 0.95),
+            track_transform: None, vertices,
+        }
+    }
+
+    fn on_track(&mut self, x: f32, z: f32, yaw: f32, draw: impl FnOnce(&mut Scene)) {
+        let eye = self.eye;
+        let (sin, cos) = yaw.sin_cos();
+        let dx = eye[0] - x;
+        let dz = eye[2] - z;
+        self.eye = [dx*cos - dz*sin, eye[1], dx*sin + dz*cos];
+        self.track_transform = Some((x,z,sin,cos));
+        draw(self);
+        self.track_transform = None;
+        self.eye = eye;
     }
 
     fn face(&mut self, vertices: &[Vertex], color: Color) {
-        if let Some(mesh) = &mut self.mesh {
-            let a = std::array::from_fn::<_, 3, _>(|i| vertices[1][i] - vertices[0][i]);
-            let b = std::array::from_fn::<_, 3, _>(|i| vertices[2][i] - vertices[0][i]);
-            let mut normal = [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
-            if (0..3).map(|i| normal[i] * (self.eye[i] - vertices[0][i])).sum::<f32>() < 0.0 {
-                normal = normal.map(|value| -value);
-            }
-            for edge in 1..vertices.len()-1 {
-                mesh.push(([vertices[0], vertices[edge], vertices[edge+1]], color, normal));
-            }
-            return;
+        let a = std::array::from_fn::<_, 3, _>(|i| vertices[1][i] - vertices[0][i]);
+        let b = std::array::from_fn::<_, 3, _>(|i| vertices[2][i] - vertices[0][i]);
+        let mut normal = [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+        if (0..3).map(|i| normal[i] * (self.eye[i] - vertices[0][i])).sum::<f32>() < 0.0 {
+            normal = normal.map(|value| -value);
         }
-        let mut view = [[0.0; 3]; 4];
-        for (index, &[x, y, z]) in vertices.iter().enumerate() {
-            let (x, y, z) = (x - self.eye[0], y - self.eye[1], z - self.eye[2]);
-            let ahead = x * self.sin + z * self.cos;
-            view[index] = [x * self.cos - z * self.sin, y * self.pitch_cos - ahead * self.pitch_sin,
-                ahead * self.pitch_cos + y * self.pitch_sin];
+        let transform = |[x, y, z]: Vertex| match self.track_transform {
+            Some((cx, cz, sin, cos)) => [cx + x*cos + z*sin, y, cz - x*sin + z*cos],
+            None => [x, y, z],
+        };
+        if let Some((_, _, sin, cos)) = self.track_transform {
+            let [x, y, z] = normal;
+            normal = [x*cos + z*sin, y, -x*sin + z*cos];
         }
-        let view = &view[..vertices.len()];
-        const NEAR: f32 = 0.18;
-        if view.iter().all(|v| v[2] < NEAR) { return; }
-        let mut clipped = Vec::with_capacity(5);
-        let mut prev = view[view.len() - 1];
-        for &next in view {
-            if (prev[2] < NEAR) != (next[2] < NEAR) {
-                let t = (NEAR - prev[2]) / (next[2] - prev[2]);
-                let mut cut = std::array::from_fn(|i| prev[i] + (next[i] - prev[i]) * t);
-                cut[2] = NEAR;
-                clipped.push(cut);
-            }
-            if next[2] >= NEAR { clipped.push(next); }
-            prev = next;
+        for edge in 1..vertices.len()-1 {
+            let triangle = [vertices[0], vertices[edge], vertices[edge+1]].map(transform);
+            self.vertices.extend(triangle.map(|position| DrawVertex::new(position, normal, color)));
         }
-        let depth = view.iter().map(|v| v[2]).sum::<f32>() / view.len() as f32;
-        let points: Vec<_> = clipped.into_iter().map(|[x, y, z]| Point {
-            x: (self.width * 0.5 + x * self.focal / z) as i32,
-            y: (self.height * 0.5 - y * self.focal / z) as i32,
-        }).collect();
-        if points.iter().all(|p| p.x < 0) || points.iter().all(|p| p.x > self.width as i32)
-            || points.iter().all(|p| p.y < 0) || points.iter().all(|p| p.y > self.height as i32) { return; }
-        let color = mix(color, [24,36,55], self.darkness * 0.60);
-        let haze = mix(SAND, [24,36,55], self.darkness * 0.88);
-        self.faces.push(Face { points, depth, color: mix(color, haze, ((depth - 28.0) / 270.0 + self.storm * (depth / 33.0).clamp(0.18, 0.92)).clamp(0.0, 0.96)) });
     }
 
     fn block(&mut self, [x, y, z]: Vertex, [w, h, d]: Vertex, color: Color) {
@@ -189,48 +196,38 @@ impl Scene {
         self.face(&[[x-a,y,z-b],[x+a,y,z-b],[x+a,y,z+b],[x-a,y,z+b]], color);
     }
 
-    fn paint(mut self, dc: Handle) {
-        self.faces.sort_unstable_by(|a, b| b.depth.total_cmp(&a.depth));
-        unsafe {
-            let pen = SelectObject(dc, GetStockObject(8));
-            for face in self.faces {
-                let brush = CreateSolidBrush(rgb(face.color));
-                let old = SelectObject(dc, brush);
-                Polygon(dc, face.points.as_ptr(), face.points.len() as i32);
-                SelectObject(dc, old);
-                DeleteObject(brush);
-            }
-            SelectObject(dc, pen);
-        }
-    }
 }
 
 pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
     let at = scene.eye[2];
     let section = (at / 4.0).floor() as i32;
+    let forks: Vec<_> = game.forks_near(at, 290.0).collect();
     for i in section - 34..section + 67 {
         let z = i as f32 * 4.0;
-        scene.flat(0.0, 0.01, z, 4.8, 4.01, [155, 110, 75]);
+        let start = z - 2.0;
+        let end = z + 2.0;
+        let fork = forks.iter().find(|fork| fork.start < end && fork.start + FORK_LENGTH > start);
         let nearby = (z - at).abs() < 67.0;
-        for offset in [-1.5, -0.5, 0.5, 1.5] {
-            if nearby {
-                let timber = if offset < 0.0 { [94,65,52] } else { [106,73,55] };
-                scene.block([0.0,0.015,z+offset], [3.34,0.089,0.28], timber);
-                for x in [-1.12, 1.12] {
-                    scene.block([x,0.103,z+offset], [0.34,0.04,0.26], [72,71,68]);
-                }
-            } else {
-                scene.flat(0.0, 0.04, z + offset, 3.34, 0.28, [88, 59, 49]);
+        if let Some(fork) = fork {
+            let path = |route| (fork.track_x(start, route), fork.track_x(end, route));
+            let (left_a, left_b) = path(Route::Water);
+            let (right_a, right_b) = path(Route::Depot);
+            draw_track(scene, left_a, left_b, start, nearby, 0.0);
+            if (right_a - left_a).max(right_b - left_b) > 0.22 {
+                draw_track(scene, right_a, right_b, start, nearby, 0.011);
             }
+        } else {
+            draw_track(scene, 0.0, 0.0, start, nearby, 0.0);
         }
-        for x in [-1.12, 1.12] {
-            if nearby {
-                scene.block([x,0.13,z], [0.078,0.10,4.0], [91,86,80]);
-                scene.block([x,0.23,z], [0.14,0.055,4.0], [136,144,141]);
-            } else {
-                scene.flat(x, 0.14, z, 0.15, 4.0, [116,121,119]);
-            }
-        }
+    }
+    for fork in forks {
+        scene.block([-3.0,0.0,fork.start-7.0], [0.20,1.88,0.20], [83,69,55]);
+        scene.block([-3.0,1.27,fork.start-7.0], [1.32,0.55,0.14], [136,97,57]);
+        let indicator = match game.chosen_route(fork) { Route::Water => [108,190,204], Route::Depot => GOLD };
+        scene.block([-3.0,1.45,fork.start-7.09], [0.90,0.17,0.08], indicator);
+    }
+    for station in game.stations_near(at, 260.0) {
+        draw_station(scene, station, game.station_open(station), game.station_has_cache(station));
     }
 
     for i in (section / 5 - 8)..(section / 5 + 15) {
@@ -341,7 +338,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
             }
         }
         if (at-z).abs() < 70.0 {
-            draw_house_interior(scene, house);
+            draw_house_interior(scene, house, game);
         }
         if game.has_loot(house) {
             scene.block([x,0.0,z], [1.08,0.55,0.86], [123,83,56]);
@@ -370,10 +367,23 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
         draw_horse(scene, game.x, game.y, game.z, game.yaw, game.horse_stride);
     }
     for zombie in &game.zombies { draw_zombie(scene, zombie); }
-    let z = game.train;
-    for center in game.wagon_centers(at, 220.0) {
-        draw_wagon(scene, center);
+    for (z, wagon, index) in game.wagon_centers(at, 220.0) {
+        scene.on_track(game.track_x(z), z, game.track_yaw(z), |scene| {
+            draw_wagon(scene, wagon, game.spotlight_on);
+            if game.has_wagon_furniture(index, Furniture::Table) {
+                furniture_table(scene, -0.62, DECK, 1.85, 0.53, 0.42);
+            }
+            if game.has_wagon_furniture(index, Furniture::Cupboard) {
+                furniture_cupboard(scene, -0.73, DECK, -1.80, 0.38, 0.48);
+            }
+        });
     }
+    scene.on_track(game.train_x(), game.train, game.track_yaw(game.train), draw_locomotive);
+    if !game.aboard && !game.dead() { draw_weapon(scene, game); }
+}
+
+fn draw_locomotive(scene: &mut Scene) {
+    let z = 0.0;
     let teal = [50, 106, 105];
     for x in [-1.2, 1.2] {
         for dz in [-2.8, -1.6, 1.7, 2.9] {
@@ -442,10 +452,88 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
         scene.block([x * 1.03,1.39,z-1.95], [0.11,0.12,2.6], GOLD);
     }
     scene.block([0.0,0.81,z-4.7], [0.27,0.17,0.80], [64,63,58]);
-    if !game.aboard && !game.dead() { draw_weapon(scene, game); }
+    scene.block([0.83,2.01,-1.05], [0.48,0.28,0.30], [73,85,79]);
+    scene.block([0.83,2.09,-1.21], [0.29,0.09,0.02], [100,167,155]);
+    scene.block([0.80,4.14,-2.61], [0.062,0.86,0.062], [87,93,85]);
 }
 
-fn draw_house_interior(scene: &mut Scene, house: House) {
+fn draw_track(scene: &mut Scene, a: f32, b: f32, z: f32, nearby: bool, height: f32) {
+    let strip = |scene: &mut Scene, offset: f32, width: f32, y: f32, color| {
+        let half = width * 0.5;
+        scene.face(&[[a+offset-half,y,z],[b+offset-half,y,z+4.0],
+            [b+offset+half,y,z+4.0],[a+offset+half,y,z]], color);
+    };
+    strip(scene, 0.0, 4.60, 0.012+height, [154,109,75]);
+    let yaw = (b-a).atan2(4.0);
+    for step in [0.5, 1.5, 2.5, 3.5] {
+        let x = a + (b-a) * step / 4.0;
+        if nearby {
+            Model::new(scene, [x,height,z+step], yaw, 0.0)
+                .part([0.0,0.02,0.0], [3.34,0.089,0.27], [106,73,55]);
+        } else {
+            scene.flat(x, 0.045+height, z+step, 3.34, 0.26, [88,59,49]);
+        }
+    }
+    for x in [-1.12, 1.12] {
+        if nearby {
+            for edge in [-0.059, 0.059] {
+                let y = 0.255 + height;
+                scene.face(&[[a+x+edge,0.12+height,z],[b+x+edge,0.12+height,z+4.0],
+                    [b+x+edge,y,z+4.0],[a+x+edge,y,z]], [98,100,95]);
+            }
+        }
+        strip(scene, x, 0.14, (if nearby { 0.26 } else { 0.14 }) + height, [136,144,141]);
+    }
+}
+
+fn draw_station(scene: &mut Scene, station: Station, open: bool, cache: bool) {
+    let (x, z) = (station.x, station.z);
+    let half_x = Station::WIDTH * 0.5;
+    let half_z = Station::LENGTH * 0.5;
+    let gate_x = x - half_x;
+    let siding = [122,100,79];
+    let iron = [93,98,89];
+    scene.flat(x, 0.035, z, Station::WIDTH, Station::LENGTH, [105,91,76]);
+    for sign in [-1.0, 1.0] {
+        scene.block([x,0.0,z+sign*half_z], [9.18,4.15,0.36], siding);
+        scene.block([gate_x,0.0,z+sign*3.4], [0.36,4.15,4.48], siding);
+        scene.block([gate_x-0.15,0.0,z+sign*1.25], [0.25,3.56,0.19], iron);
+    }
+    scene.block([gate_x,3.02,z], [0.36,1.13,2.65], siding);
+    scene.block([x+half_x,0.0,z], [0.36,4.15,11.0], siding);
+    scene.block([x,4.15,z], [9.66,0.26,11.70], [89,103,97]);
+    if scene.eye[1]<4.14 {
+        scene.face(&[[x-half_x,4.14,z-half_z],[x+half_x,4.14,z-half_z],
+            [x+half_x,4.14,z+half_z],[x-half_x,4.14,z+half_z]], iron);
+    }
+    for dz in [-4.7, -2.35, 0.0, 2.35, 4.7] {
+        scene.block([x,4.41,z+dz], [9.40,0.07,0.12], [109,120,108]);
+    }
+    if open {
+        scene.block([gate_x-0.055,3.00,z], [0.27,0.24,2.30], iron);
+        scene.block([gate_x+0.9,3.88,z], [0.24,0.18,0.88], [236,207,129]);
+    } else {
+        for i in 0..11 {
+            scene.block([gate_x-0.045,i as f32*0.275,z], [0.27,0.269,2.31], iron);
+        }
+    }
+    let (gx, gz) = station.generator();
+    scene.block([gx,0.0,gz], [1.48,0.21,0.92], [78,74,63]);
+    scene.block([gx,0.21,gz], [1.27,0.82,0.72], [149,118,69]);
+    scene.block([gx,0.67,gz-0.38], [0.76,0.24,0.068], iron);
+    scene.block([gx-0.27,0.74,gz-0.425], [0.13,0.10,0.03],
+        if open { [116,214,124] } else { [177,81,55] });
+    scene.block([(gx+gate_x)*0.5,0.046,gz], [(gate_x-gx).abs(),0.05,0.12], [57,55,49]);
+    for dz in [-3.6, 3.6] {
+        scene.block([x+3.17,0.03,z+dz], [1.19,1.12,1.18], [130,94,58]);
+    }
+    if cache {
+        scene.block([x,0.05,z], [1.7,0.73,1.19], [132,107,59]);
+        scene.block([x,0.78,z], [1.79,0.11,1.25], GOLD);
+    }
+}
+
+fn draw_house_interior(scene: &mut Scene, house: House, game: &Game) {
     let (x, z) = (house.x, house.z);
     let wood = [132,90,59];
     let dark = [98,70,53];
@@ -470,35 +558,62 @@ fn draw_house_interior(scene: &mut Scene, house: House) {
         }
     }
 
-    let [(tx, tz, tw, td), (cx, cz, cw, cd), (sx, sz, sw, sd)] = house.furniture();
-    scene.block([tx,0.79,tz], [tw*2.0,0.12,td*2.0], wood);
-    for a in [-1.0, 1.0] {
-        for b in [-1.0, 1.0] {
-            scene.block([tx+a*(tw-0.10),0.03,tz+b*(td-0.11)], [0.105,0.77,0.11], dark);
-            scene.block([cx+a*(cw-0.075),0.03,cz+b*(cd-0.075)], [0.086,0.42,0.082], dark);
+    let [(tx,tz,tw,td), (cx,cz,cw,cd), (sx,sz,sw,sd), (wx,wz,ww,wd)] = house.furniture();
+    if game.house_furniture(house, 0) {
+        furniture_table(scene, tx, 0.03, tz, tw, td);
+        for a in [-1.0, 1.0] {
+            for b in [-1.0, 1.0] {
+                scene.block([cx+a*(cw-0.075),0.03,cz+b*(cd-0.075)], [0.086,0.42,0.082], dark);
+            }
         }
+        scene.block([cx,0.45,cz], [cw*2.0,0.10,cd*2.0], wood);
+        scene.block([cx,0.54,cz+cd-0.06], [cw*2.0,0.48,0.10], wood);
+        scene.cylinder([tx+0.26,1.03,tz-0.09], 0.145, 0.22, 1, [174,145,101]);
+        scene.cylinder([tx+0.26,1.16,tz-0.09], 0.096, 0.06, 1, [255,211,122]);
+        scene.block([tx-0.35,0.94,tz+0.19], [0.27,0.045,0.22], [194,178,134]);
     }
-    scene.block([cx,0.45,cz], [cw*2.0,0.10,cd*2.0], wood);
-    scene.block([cx,0.54,cz+cd-0.06], [cw*2.0,0.48,0.10], wood);
-    scene.cylinder([tx+0.26,1.03,tz-0.09], 0.145, 0.22, 1, [174,145,101]);
-    scene.cylinder([tx+0.26,1.16,tz-0.09], 0.096, 0.06, 1, [255,211,122]);
-    scene.block([tx-0.35,0.91,tz+0.19], [0.27,0.045,0.22], [194,178,134]);
-
-    for dz in [-sd+0.06, sd-0.06] {
-        scene.block([sx,0.02,sz+dz], [sw*2.0,1.93,0.11], dark);
+    if game.house_furniture(house, 2) {
+        for dz in [-sd+0.06, sd-0.06] {
+            scene.block([sx,0.02,sz+dz], [sw*2.0,1.93,0.11], dark);
+        }
+        for y in [0.17, 0.68, 1.20, 1.87] {
+            scene.block([sx,y,sz], [sw*2.0,0.085,sd*2.0], wood);
+        }
+        for (dz, color) in [(-0.74,[88,117,112]),(-0.55,[155,100,63]),(-0.35,[158,143,89])] {
+            scene.block([sx,1.285,sz+dz], [0.26,0.33,0.15], color);
+        }
+        scene.block([sx,0.765,sz+0.27], [0.42,0.27,0.47], [139,102,71]);
+        scene.cylinder([sx,0.86,sz-0.43], 0.13, 0.18, 1, [136,154,144]);
+        scene.block([sx,0.255,sz-0.33], [0.48,0.35,0.71], [106,101,77]);
     }
-    for y in [0.17, 0.68, 1.20, 1.87] {
-        scene.block([sx,y,sz], [sw*2.0,0.085,sd*2.0], wood);
+    if game.house_furniture(house, 3) {
+        furniture_cupboard(scene, wx, 0.03, wz, ww, wd);
     }
-    for (dz, color) in [(-0.74,[88,117,112]),(-0.55,[155,100,63]),(-0.35,[158,143,89])] {
-        scene.block([sx,1.285,sz+dz], [0.26,0.33,0.15], color);
-    }
-    scene.block([sx,0.765,sz+0.27], [0.42,0.27,0.47], [139,102,71]);
-    scene.cylinder([sx,0.86,sz-0.43], 0.13, 0.18, 1, [136,154,144]);
-    scene.block([sx,0.255,sz-0.33], [0.48,0.35,0.71], [106,101,77]);
 }
 
-fn draw_wagon(scene: &mut Scene, z: f32) {
+fn furniture_table(scene: &mut Scene, x: f32, y: f32, z: f32, w: f32, d: f32) {
+    scene.block([x,y+0.77,z], [w*2.0,0.10,d*2.0], [144,99,63]);
+    scene.block([x,y+0.65,z], [w*1.72,0.13,d*1.57], [115,79,53]);
+    for a in [-1.0, 1.0] {
+        for b in [-1.0, 1.0] {
+            scene.block([x+a*(w-0.1),y,z+b*(d-0.10)], [0.108,0.70,0.107], [99,69,50]);
+        }
+    }
+}
+
+fn furniture_cupboard(scene: &mut Scene, x: f32, y: f32, z: f32, w: f32, d: f32) {
+    scene.block([x,y,z], [w*1.85,0.15,d*1.83], [83,64,49]);
+    scene.block([x,y+0.15,z], [w*2.0,1.73,d*2.0], [111,79,55]);
+    scene.block([x,y+1.88,z], [w*2.08,0.10,d*2.10], [142,101,65]);
+    for sign in [-1.0, 1.0] {
+        scene.block([x+sign*w*0.49,y+0.29,z+d], [w*0.88,1.46,0.07], [130,93,61]);
+        scene.block([x+sign*w*0.49,y+0.42,z+d+0.04], [w*0.64,1.17,0.038], [145,106,70]);
+        scene.block([x+sign*w*0.18,y+0.95,z+d+0.07], [0.062,0.075,0.056], GOLD);
+    }
+}
+
+fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
+    let z = 0.0;
     for x in [-1.2, 1.2] {
         for offset in [-2.45, 2.45] {
             scene.cylinder([x,0.47,z+offset], 0.43, 0.44, 0, [48,49,47]);
@@ -516,6 +631,75 @@ fn draw_wagon(scene: &mut Scene, z: f32) {
         }
     }
     scene.block([0.0,0.76,z], [0.25,0.16,WAGON_LENGTH+1.23], [64,63,58]);
+    match kind {
+        Wagon::Flatbed => {}
+        Wagon::Water => {
+            scene.block([0.0,1.11,0.0], [1.92,0.30,4.8], [72,92,95]);
+            scene.cylinder([0.0,2.22,0.0], 0.91, 4.6, 2, [74,131,144]);
+            for dz in [-1.76, 1.76] {
+                scene.cylinder([0.0,2.22,dz], 0.94, 0.15, 2, [135,158,150]);
+            }
+            for x in [-1.10, 1.10] {
+                scene.block([x,1.42,0.0], [0.27,0.26,0.22], GOLD);
+            }
+        }
+        Wagon::Shelter | Wagon::Cargo => {
+            let cargo = kind == Wagon::Cargo;
+            let wall = if cargo { [147,97,57] } else { [84,123,111] };
+            let edge = if cargo { [115,78,50] } else { [55,91,85] };
+            for x in [-1.30, 1.30] {
+                for z in [-1.73, 1.73] {
+                    scene.block([x,DECK,z], [0.17,2.18,2.21], wall);
+                }
+                if x < 0.0 {
+                    scene.block([x,DECK,0.0], [0.17,2.18,1.25], wall);
+                } else {
+                    scene.block([x,2.97,0.0], [0.18,0.31,1.25], edge);
+                }
+                for z in [-2.84, -0.61, 0.61, 2.84] {
+                    scene.block([x*1.02,DECK,z], [0.18,2.20,0.13], edge);
+                }
+                for z in [-1.7, 1.7] {
+                    scene.block([x*1.07,2.48,z], [0.025,0.12,1.49], edge);
+                }
+            }
+            let roof = [76,87,83];
+            Model::new(scene, [0.0,0.0,0.0], 0.0, 0.0).part([0.0,3.29,0.0], [2.91,0.18,5.84], roof);
+            scene.block([0.0,3.47,0.0], [2.39,0.085,5.76], [101,112,101]);
+            for (x,height) in [(2.62,0.28), (2.14,0.56), (1.66,0.84)] {
+                scene.block([x,height-0.085,0.0], [0.48,0.085,1.24], GOLD);
+            }
+            if cargo {
+                for z in [-2.24, 2.24] {
+                    scene.block([0.0,DECK,z], [2.21,0.48,0.95], [114,78,50]);
+                    scene.block([0.0,1.59,z], [2.27,0.095,1.0], [146,109,66]);
+                    scene.block([0.63,1.69,z], [0.84,0.38,0.70], [125,84,53]);
+                    scene.block([-0.54,1.69,z], [0.82,0.43,0.67], [104,90,66]);
+                }
+            }
+        }
+        Wagon::Workshop => {
+            for x in [-1.22, 1.22] {
+                for dz in [-2.5, 2.5] {
+                    scene.block([x,1.11,dz], [0.15,2.38,0.15], [121,81,55]);
+                }
+                scene.block([x,1.11,-0.05], [0.15,0.86,5.1], [116,86,57]);
+            }
+            scene.block([0.0,3.49,0.0], [2.83,0.15,5.4], [151,119,76]);
+            scene.block([0.0,1.11,0.0], [1.55,0.74,0.85], [106,72,48]);
+            scene.block([0.0,1.85,0.0], [1.72,0.14,0.96], [135,95,58]);
+            scene.block([0.28,1.99,0.0], [0.51,0.24,0.37], [88,101,100]);
+        }
+        Wagon::Spotlight => {
+            scene.block([0.0,1.11,0.0], [1.74,0.68,1.55], [86,101,93]);
+            scene.cylinder([0.0,2.36,0.0], 0.17, 1.24, 1, [114,124,111]);
+            for x in [-0.73, 0.73] {
+                scene.cylinder([x,2.95,0.16], 0.38, 0.47, 2, [91,103,99]);
+                scene.cylinder([x,2.95,0.43], 0.30, 0.10, 2,
+                    if lamp_on { [255,227,151] } else { [109,117,105] });
+            }
+        }
+    }
 }
 
 struct Model<'a> {
@@ -620,60 +804,50 @@ fn draw_horse(scene: &mut Scene, x: f32, y: f32, z: f32, yaw: f32, stride: f32) 
     }
 }
 
-pub fn draw(dc: Handle, w: i32, h: i32, game: &Game, paused: bool) {
-    let scene = Scene::new(game, w, h);
-    let horizon = (h as f32 * 0.5 + scene.focal * scene.pitch_sin / scene.pitch_cos).clamp(0.0, h as f32) as i32;
-    rect(dc, 0, 0, w, h, mix(SAND, [33,46,61], scene.darkness));
-    for band in 0..20 {
-        let top = horizon * band / 20;
-        let bottom = horizon * (band + 1) / 20;
-        let sky = mix([73,113,132], [247,194,132], band as f32 / 19.0);
-        let sky = mix(sky, SAND, scene.storm * 0.8);
-        rect(dc, 0, top, w, bottom - top, mix(sky, [19,28,44], scene.darkness));
+pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
+    if menu.page != Page::Playing {
+        ui::draw(dc, w, h, game, menu);
+        return;
     }
-    let mut scene = scene;
-    scenery(&mut scene, game);
-    scene.paint(dc);
-    hud(dc, w, h, game, paused);
-}
 
-pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, paused: bool) {
-
-    rect(dc, 16, 16, 238, 111, INK);
-    label(dc, 29, 23, 23, WHITE, "Пыльный перегон");
-    label(dc, 29, 53, 17, GOLD, &format!("Топливо  {:04.1} л", game.fuel));
-    rect(dc, 29, 77, 211, 5, [68,67,61]);
-    let fuel_width = (211.0 * (game.fuel / 28.0).clamp(0.0, 1.0)) as i32;
-    rect(dc, 29, 77, fuel_width, 5, GOLD);
-    label(dc, 29, 91, 16, WHITE, &format!("Путь  {:.2} км  |  {:.0} км/ч",
+    rect(dc, 16, 16, 238, 237, INK);
+    rect(dc, 16, 16, 3, 79, GOLD);
+    label(dc, 29, 22, 16, WHITE, &format!("{:.2} км   ·   {:.0} км/ч",
         game.distance() as f64 / 1000.0, game.speed * 3.6));
+    label(dc, 29, 49, 16, GOLD, &format!("Топливо  {:.1} л", game.fuel));
+    rect(dc, 29, 73, 211, 4, [68,67,61]);
+    let fuel_width = (211.0 * (game.fuel / 28.0).clamp(0.0, 1.0)) as i32;
+    rect(dc, 29, 73, fuel_width, 4, GOLD);
+    rect(dc, 29, 89, 211, 1, [68,67,61]);
 
-    rect(dc, 16, 135, 238, 105, INK);
     for (row, name, value, color) in [
         (0, "Сытость", game.hunger, [228,164,99]),
         (1, "Жажда", game.thirst, [119,192,209]),
         (2, "Здоровье", game.health, [212,116,100]),
     ] {
-        let y = 141 + row * 22;
-        label(dc, 29, y, 15, WHITE, name);
+        let y = 96 + row * 20;
+        label(dc, 29, y, 14, WHITE, name);
         rect(dc, 111, y + 7, 129, 5, [68,67,61]);
         rect(dc, 111, y + 7, (value * 1.29) as i32, 5, color);
     }
-    label(dc, 29, 211, 15, WHITE, &format!("1  Еда ×{}    2  Вода ×{}", game.food, game.water));
-
-    rect(dc, 16, 248, 238, 56, INK);
-    label(dc, 29, 253, 15, WHITE, &format!("Доски {}   Металлолом {}", game.wood, game.metal));
-    label(dc, 29, 275, 15, GOLD, &format!("Канистры {}   Вагоны {}", game.cans, game.wagons));
+    label(dc, 29, 158, 14, [173,185,173], &format!("1  Еда ×{}    2  Вода ×{}", game.food, game.water));
+    rect(dc, 29, 180, 211, 1, [68,67,61]);
+    label(dc, 29, 185, 14, WHITE, &format!("Доски {}  ·  Металлолом {}", game.wood, game.metal));
+    label(dc, 29, 205, 14, WHITE, &format!("Канистры {}  ·  Вагоны {}", game.cans, game.wagons.len()));
+    let condition = if game.reserve_water > 0 {
+        format!("Поезд {:.0}%  ·  В цистерне {}", game.condition, game.reserve_water)
+    } else { format!("Поезд {:.0}%", game.condition) };
+    label(dc, 29, 225, 14, [173,185,173], &condition);
 
     if let Some(house) = game.next_house() {
-        rect(dc, 16, 312, 238, 52, INK);
+        rect(dc, 16, 261, 238, 50, INK);
         let side = if house.x > 0.0 { "справа" } else { "слева" };
         let distance = house.z - game.train;
         let hint = if distance.abs() < 8.0 { format!("Рядом, {side}") } else {
             format!("{side} · {:.0} м {}", distance.abs(), if distance < 0.0 { "назад" } else { "" })
         };
-        label(dc, 29, 317, 17, WHITE, house.kind().label());
-        label(dc, 29, 339, 15, WHITE, &hint);
+        label(dc, 29, 265, 16, WHITE, house.kind().label());
+        label(dc, 29, 286, 14, [173,185,173], &hint);
     }
 
     let meter_x = (w - 274).max(16);
@@ -694,8 +868,10 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, paused: bool) {
 
     let storm = game.storm();
     let eta = game.storm_eta();
+    let mut next_panel_y = 82;
     if storm > 0.0 || eta < 14.0 {
-        rect(dc, meter_x, 82, 258, 56, INK);
+        rect(dc, meter_x, next_panel_y, 258, 56, INK);
+        next_panel_y += 64;
         let x = meter_x + 13;
         if storm > 0.0 {
             label(dc, x, 86, 18, GOLD, "Песчаная буря");
@@ -705,18 +881,56 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, paused: bool) {
             label(dc, x, 111, 15, WHITE, "Кабина и дом укроют от ветра");
         }
     }
-    let help = if game.aboard { "W  тяга     S  тормоз     E  выйти     Мышь  обзор" }
+
+
+    let help = if game.aboard { "W  тяга     S  тормоз     E  выйти     T  радио     Мышь  обзор" }
         else if game.mounted.is_some() { "WASD  верхом     E  спешиться     Мышь  обзор" }
         else { "WASD  ходьба     Space  прыжок     E  действие     Мышь  обзор" };
     rect(dc, 16, h - 53, w.saturating_sub(32), 37, INK);
     label(dc, 28, h - 47, 17, WHITE, help);
-    if w >= 800 { label(dc, w - 226, h - 47, 17, WHITE, "R  заново   Esc  пауза"); }
+    if w >= 800 { label(dc, w - 226, h - 47, 17, WHITE, "Esc  меню и сохранение"); }
+
+    if w >= 570 && game.radio_time > 0.0 {
+        rect(dc, meter_x, next_panel_y, 258, 76, INK);
+        label(dc, meter_x + 13, next_panel_y + 5, 15, [127,200,193], "РАДИО  ·  T");
+        let mut line = String::new();
+        let mut y = next_panel_y + 26;
+        next_panel_y += 84;
+        for word in game.radio.split_whitespace() {
+            if line.chars().count() + word.chars().count() > 28 && !line.is_empty() {
+                label(dc, meter_x + 13, y, 15, WHITE, &line);
+                y += 14;
+                line.clear();
+            }
+            if !line.is_empty() { line.push(' '); }
+            line.push_str(word);
+        }
+        label(dc, meter_x + 13, y, 15, WHITE, &line);
+    }
+    if w >= 570 && game.aboard && let Some((fork, distance)) = game.approach() {
+        rect(dc, meter_x, next_panel_y, 258, 83, INK);
+        label(dc, meter_x + 13, next_panel_y + 6, 16, GOLD, &format!("Развилка через {:.0} м", distance));
+        let left = game.chosen_route(fork) == Route::Water;
+        label(dc, meter_x + 13, next_panel_y + 29, 15, if left { GOLD } else { WHITE }, "A  Вода · быстрый путь");
+        label(dc, meter_x + 13, next_panel_y + 53, 15, if !left { GOLD } else { WHITE }, "D  Склад · медленная ветка");
+    }
+
+
 
     let action_hint = match game.action() {
         Some(Action::Drive) => "E — к управлению поездом",
-        Some(Action::Craft) if game.wood >= WAGON_WOOD && game.metal >= WAGON_METAL =>
-            "E — собрать грузовой вагон",
-        Some(Action::Craft) => "Верстак  ·  Нужны 4 доски и 6 металлолома",
+        Some(Action::Craft) => "E — открыть чертежи верстака",
+        Some(Action::PlaceFurniture(_)) => "E — обставить вагон",
+        Some(Action::FindFurniture(_, Furniture::Table)) => "E — забрать стол",
+        Some(Action::FindFurniture(_, Furniture::Cupboard)) => "E — забрать шкаф",
+        Some(Action::WagonService(Wagon::Water)) => "E — наполнить флягу из цистерны",
+        Some(Action::WagonService(Wagon::Workshop)) => "E — отремонтировать поезд за 2 металлолома",
+        Some(Action::WagonService(Wagon::Spotlight)) if game.spotlight_on => "E — выключить прожектор",
+        Some(Action::WagonService(Wagon::Spotlight)) => "E — включить прожектор",
+        Some(Action::WagonService(Wagon::Cargo)) => "E — открыть склад",
+        Some(Action::WagonService(Wagon::Flatbed | Wagon::Shelter)) => "",
+        Some(Action::Generator(_)) => "E — запустить генератор за канистру или 27 л",
+        Some(Action::StationCache(_)) => "E — забрать припасы со склада",
         Some(Action::Loot(site)) if site.kind() == SiteKind::WaterTower => "E — наполнить фляги",
         Some(Action::Loot(_)) => "E — обыскать ящик с припасами",
         Some(Action::Salvage(_)) => "Удерживай E, чтобы разобрать обломки вагона",
@@ -732,21 +946,19 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, paused: bool) {
             "Ночью стоящий поезд уязвим  ·  W — тронуться",
         None => "",
     };
-    let hint = if paused { "Пауза  ·  Esc — продолжить   Q — выйти" }
-        else if game.dead() { "Рейс окончен  ·  R — начать заново" }
-        else if game.notice_time > 0.0 { game.notice.as_str() }
+    let hint = if game.notice_time > 0.0 { game.notice.as_str() }
         else { action_hint };
-    if !game.aboard && !paused {
+    if !game.aboard {
         let aim = if game.hit_flash > 0.0 { GOLD } else { WHITE };
         rect(dc, w / 2 - 3, h / 2, 7, 1, aim);
         rect(dc, w / 2, h / 2 - 3, 1, 7, aim);
     }
     if !hint.is_empty() {
-        let width = 24 + hint.chars().count() as i32 * 9;
+        let width = 24 + label_width(dc, 17, hint);
         let x = ((w - width) / 2).max(16);
         rect(dc, x, h - 100, width, 34, INK);
         label(dc, x + 12, h - 95, 17, GOLD, hint);
-        if game.salvage_progress > 0.0 && !paused {
+        if game.salvage_progress > 0.0 {
             rect(dc, x, h - 69, (width as f32 * game.salvage_progress) as i32, 3, GOLD);
         }
     }

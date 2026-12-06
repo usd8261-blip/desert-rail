@@ -1,15 +1,8 @@
-#version 120
-uniform vec3 eye;
-uniform vec4 viewport;
-uniform float train;
-uniform vec4 weather;
-uniform vec4 light_cycle;
-uniform float texture_origin;
-uniform vec2 houses[3];
-uniform int sky;
-varying vec3 world;
-varying vec3 normal;
-varying vec3 pigment;
+layout(location = 0) in vec3 world;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec3 pigment;
+layout(location = 3) flat in float sky;
+layout(location = 0) out vec4 pixel;
 
 const vec3 sun = vec3(-0.55, 0.28, 0.786829);
 const vec3 haze = vec3(0.89, 0.67, 0.46);
@@ -37,7 +30,7 @@ void main() {
     vec3 color;
     float night = light_cycle.x;
     vec3 fog_color = mix(haze, night_haze, night);
-    if (sky == 1) {
+    if (sky > 0.5) {
         vec3 ray = normalize(world);
         float altitude = clamp(ray.y, 0.0, 1.0);
         float glow = max(dot(ray, sun), 0.0);
@@ -60,9 +53,9 @@ void main() {
         color = mix(color, night_sky, night);
     } else {
         vec3 n = normalize(normal);
-        float distance_to_eye = length(world - eye);
+        float distance_to_eye = length(world - eye.xyz);
         float sunlit = max(dot(n, sun), 0.0);
-        vec2 p = world.xz + vec2(0.0, texture_origin) + world.y * vec2(0.71, 0.47);
+        vec2 p = world.xz + vec2(0.0, texture_origin.x) + world.y * vec2(0.71, 0.47);
         float grain = noise(p * 21.0) - 0.5;
         float mottling = noise(p * 1.75) - 0.5;
         float broad = noise(p * 0.12) - 0.5;
@@ -76,25 +69,35 @@ void main() {
         vec3 lantern = vec3(1.0, 0.79, 0.50);
         float near_light = (1.0 - smoothstep(1.0, 14.0, distance_to_eye)) * light_cycle.z;
         float flash = light_cycle.y * (1.0 - smoothstep(0.3, 10.0, distance_to_eye));
-        vec3 beam_offset = world - vec3(0.0, 2.68, train + 4.12);
+        vec2 relative_to_train = world.xz - train.xy;
+        float heading_sin = sin(train.z);
+        float heading_cos = cos(train.z);
+        vec2 local_train = vec2(dot(relative_to_train, vec2(heading_cos, -heading_sin)),
+            dot(relative_to_train, vec2(heading_sin, heading_cos)));
+        vec3 beam_offset = vec3(local_train.x, world.y - 2.68, local_train.y - 4.12);
         float beam_z = max(beam_offset.z, 0.0);
         float lamp = step(0.0, beam_offset.z) * (1.0 - smoothstep(0.3, 1.2,
             length(beam_offset.xy + vec2(0.0, beam_z * 0.09)) / (0.85 + beam_z * 0.16)));
         lamp *= 1.0 - smoothstep(2.0, 65.0, beam_z);
         float room = 0.0;
         for (int i = 0; i < 3; ++i) {
-            vec2 center = houses[i] - vec2(2.0, -3.0);
+            vec2 center = houses[i].xy - vec2(2.0, -3.0);
             room = max(room, 1.0 - smoothstep(0.25, 4.7, length(world.xz - center)));
         }
         vec3 moonlight = vec3(0.26, 0.39, 0.59) * (0.74 + 0.26 * clamp(n.y, 0.0, 1.0));
-        vec3 night_light = moonlight + lantern * (near_light * 0.73 + lamp * 0.90 + room * 0.40);
+        float flood = spotlight.z * (1.0 - smoothstep(3.0, 42.0,
+            length(vec3(world.x - spotlight.x, world.y - 2.9, world.z - spotlight.y))));
+        vec3 station_delta = world - vec3(station_light.x - 3.5, 3.2, station_light.y);
+        float loading_lamp = station_light.z * (1.0 - smoothstep(0.9, 10.1, length(station_delta)));
+        vec3 night_light = moonlight + lantern * (near_light * 0.73 + lamp * 0.90 + room * 0.40 + loading_lamp * 1.15)
+            + vec3(0.82, 0.93, 1.0) * flood * 1.05;
         color = pigment * (mix(light, night_light, night) + lantern * flash * 0.75) * textured;
 
         if (world.y < 0.11 && n.y > 0.8) {
             vec2 ground = world.xz;
-            float shadow = shade_box(ground, vec2(2.0, train - 2.0), vec2(2.5, 5.0));
+            float shadow = shade_box(ground, train.xy + vec2(2.0, -2.0), vec2(2.5, 5.0));
             for (int i = 0; i < 3; ++i) {
-                shadow = max(shadow, shade_box(ground, houses[i], vec2(4.4)));
+                shadow = max(shadow, shade_box(ground, houses[i].xy, vec2(4.4)));
             }
             color *= 1.0 - shadow * 0.33;
         }
@@ -109,6 +112,6 @@ void main() {
     }
     color *= 1.0 - dot(uv, uv) * 0.28;
     color += (hash(gl_FragCoord.xy) - 0.5) * 0.012;
-    gl_FragColor = vec4(color, 1.0);
+    pixel = vec4(display_color(color), 1.0);
 }
 

@@ -1,0 +1,429 @@
+use crate::{
+    Handle, Point,
+    game::{Game, save::{Slot, Summary}},
+    render::{Color, label, label_width, rect},
+    route::{Furniture, Wagon},
+};
+
+const PAPER: Color = [244, 229, 198];
+const MUTE: Color = [166, 178, 175];
+const PANEL: Color = [23, 33, 37];
+const WELL: Color = [31, 45, 50];
+const LINE: Color = [61, 76, 80];
+const GOLD: Color = [244, 183, 91];
+const TEAL: Color = [113, 188, 174];
+const RED: Color = [222, 129, 112];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Title,
+    ConfirmNew,
+    ConfirmDelete,
+    Playing,
+    Pause,
+    Craft,
+    Furnish(u32),
+    Cargo,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Continue, New, Delete, Quit, ConfirmNew, ConfirmDelete, Close, Save, ToTitle,
+    WagonsTab, FurnitureTab, Wagon(Wagon), Furniture(Furniture), Build, Place(Furniture),
+    Store, Take,
+}
+
+#[derive(Clone, Copy)]
+enum SaveState { Empty, Ready(Summary), Damaged }
+
+pub struct Ui {
+    pub page: Page,
+    state: SaveState,
+    pub status: String,
+    pub mouse: Point,
+    wagon: Wagon,
+    furniture: Furniture,
+    furniture_tab: bool,
+}
+
+impl Ui {
+    pub fn new(slot: &Slot) -> Self {
+        let mut ui = Self::playing();
+        ui.page = Page::Title;
+        ui.refresh(slot);
+        ui
+    }
+
+    pub fn playing() -> Self {
+        Self {
+            page: Page::Playing, state: SaveState::Empty, status: String::new(),
+            mouse: Point { x: -1, y: -1 }, wagon: Wagon::Flatbed, furniture: Furniture::Table,
+            furniture_tab: false,
+        }
+    }
+
+    pub fn open(&mut self, page: Page, game: &Game) {
+        self.page = page;
+        self.status.clear();
+        if page == Page::Craft {
+            self.wagon = game.recipe;
+            self.furniture_tab = false;
+        }
+    }
+
+    pub fn escape(&mut self, game: &Game) {
+        match self.page {
+            Page::Playing => self.open(Page::Pause, game),
+            Page::Pause | Page::Craft | Page::Furnish(_) | Page::Cargo => self.open(Page::Playing, game),
+            Page::ConfirmNew | Page::ConfirmDelete => self.open(Page::Title, game),
+            Page::Title => {}
+        }
+    }
+
+    pub fn refresh(&mut self, slot: &Slot) {
+        self.state = match slot.read() {
+            Ok(Some(game)) => SaveState::Ready(Summary::from(&game)),
+            Ok(None) => SaveState::Empty,
+            Err(_) => SaveState::Damaged,
+        };
+    }
+
+    pub fn save(&mut self, game: &Game, slot: &Slot, manual: bool) -> bool {
+        match slot.write(game) {
+            Ok(()) => {
+                self.state = SaveState::Ready(Summary::from(game));
+                if manual { self.status = "Рейс сохранён.".into(); }
+                true
+            }
+            Err(_) => {
+                self.status = "Не удалось записать сохранение.".into();
+                false
+            }
+        }
+    }
+
+    fn start_new(&mut self, game: &mut Game, slot: &Slot) {
+        let fresh = Game::new();
+        if self.save(&fresh, slot, false) {
+            *game = fresh;
+            self.open(Page::Playing, game);
+        }
+    }
+
+    pub fn apply(&mut self, choice: Choice, game: &mut Game, slot: &Slot) -> bool {
+        match choice {
+            Choice::Continue => match slot.read() {
+                Ok(Some(saved)) => { *game = saved; self.open(Page::Playing, game); }
+                _ => { self.refresh(slot); self.status = "Не удалось загрузить сохранение.".into(); }
+            },
+            Choice::New if !matches!(self.state, SaveState::Empty) => self.open(Page::ConfirmNew, game),
+            Choice::New | Choice::ConfirmNew => self.start_new(game, slot),
+            Choice::Delete => self.open(Page::ConfirmDelete, game),
+            Choice::ConfirmDelete => {
+                if slot.delete().is_ok() {
+                    self.state = SaveState::Empty;
+                    self.page = Page::Title;
+                    self.status = "Сохранение удалено.".into();
+                } else {
+                    self.status = "Не удалось удалить сохранение.".into();
+                }
+            }
+            Choice::Quit => return false,
+            Choice::Close => self.escape(game),
+            Choice::Save => { self.save(game, slot, true); }
+            Choice::ToTitle => {
+                if self.save(game, slot, false) { self.open(Page::Title, game); }
+            }
+            Choice::WagonsTab => { self.furniture_tab = false; self.status.clear(); }
+            Choice::FurnitureTab => { self.furniture_tab = true; self.status.clear(); }
+            Choice::Wagon(wagon) => { self.wagon = wagon; self.status.clear(); }
+            Choice::Furniture(furniture) => { self.furniture = furniture; self.status.clear(); }
+            Choice::Build => {
+                let built = if self.furniture_tab { game.craft_furniture(self.furniture) } else { game.craft(self.wagon) };
+                self.status = if !built { "Не удалось изготовить." }
+                    else if self.furniture_tab { "Мебель в рюкзаке. Поставь её на платформе или в крытом вагоне." }
+                    else { "Вагон прицеплен к поезду." }.into();
+            }
+            Choice::Place(furniture) => {
+                if let Page::Furnish(index) = self.page && game.place_furniture(index, furniture) {
+                    self.status = format!("{} установлен.", furniture.label());
+                }
+            }
+            Choice::Store => game.move_cargo(true),
+            Choice::Take => game.move_cargo(false),
+        }
+        true
+    }
+
+    pub fn default_title_choice(&self) -> Option<Choice> {
+        match self.state {
+            SaveState::Ready(_) => Some(Choice::Continue),
+            SaveState::Empty => Some(Choice::New),
+            SaveState::Damaged => None,
+        }
+    }
+
+    pub fn hovered(&self, w: i32, h: i32, game: &Game) -> Option<Choice> {
+        buttons(self, w, h, game).into_iter()
+            .find(|button| button.enabled && button.bounds.contains(self.mouse))
+            .map(|button| button.choice)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BoxRect { x: i32, y: i32, w: i32, h: i32 }
+
+impl BoxRect {
+    fn contains(self, point: Point) -> bool {
+        (self.x..self.x + self.w).contains(&point.x) && (self.y..self.y + self.h).contains(&point.y)
+    }
+
+    fn fill(self, dc: Handle, color: Color) { rect(dc, self.x, self.y, self.w, self.h, color); }
+}
+
+struct Button {
+    bounds: BoxRect,
+    choice: Choice,
+    label: &'static str,
+    enabled: bool,
+    emphasized: bool,
+}
+
+fn panel(page: Page, w: i32, h: i32) -> BoxRect {
+    let (width, height) = if page == Page::Craft { (740, 466) }
+        else if page == Page::Title { (405, 462) }
+        else { (495, 390) };
+    let width = width.min(w - 40).max(1);
+    let x = if page == Page::Title { (w / 13).clamp(20, 98) } else { (w - width) / 2 };
+    BoxRect { x, y: ((h - height) / 2).max(12), w: width, h: height }
+}
+
+fn buttons(ui: &Ui, w: i32, h: i32, game: &Game) -> Vec<Button> {
+    let frame = panel(ui.page, w, h);
+    let mut list = Vec::new();
+    let mut button = |choice, title, enabled, emphasized, x, y, width, height| {
+        let bounds = BoxRect { x: frame.x + x, y: frame.y + y, w: width, h: height };
+        list.push(Button { bounds, choice, label: title, enabled, emphasized });
+    };
+    let width = frame.w - 56;
+    let mut row = |choice, text, enabled, emphasized, y| button(choice, text, enabled, emphasized, 28, y, width, 43);
+    match ui.page {
+        Page::Playing => {}
+        Page::Title => {
+            row(Choice::Continue, "Продолжить рейс", matches!(ui.state, SaveState::Ready(_)), true, 209);
+            row(Choice::New, "Новый рейс", true, !matches!(ui.state, SaveState::Ready(_)), 262);
+            row(Choice::Delete, "Удалить сохранение", !matches!(ui.state, SaveState::Empty), false, 315);
+            row(Choice::Quit, "Выйти", true, false, 368);
+        }
+        Page::Pause => {
+            row(Choice::Close, "Продолжить", true, true, 104);
+            row(Choice::Save, "Сохранить рейс", true, false, 158);
+            row(Choice::ToTitle, "Сохранить и выйти в меню", true, false, 212);
+            row(Choice::Quit, "Выйти из игры", true, false, 266);
+        }
+        Page::ConfirmNew | Page::ConfirmDelete => {
+            let is_new = ui.page == Page::ConfirmNew;
+            row(if is_new { Choice::ConfirmNew } else { Choice::ConfirmDelete },
+                if is_new { "Заменить и начать новый рейс" } else { "Удалить сохранение" }, true, true, 183);
+            row(Choice::Close, "Отмена", true, false, 238);
+        }
+        Page::Craft => {
+            button(Choice::WagonsTab, "Вагоны", true, !ui.furniture_tab, 28,112,132,34);
+            button(Choice::FurnitureTab, "Мебель", true, ui.furniture_tab, 170,112,132,34);
+            let wide = (width - 20) / 3;
+            if ui.furniture_tab {
+                for (i, furniture) in Furniture::ALL.into_iter().enumerate() {
+                    button(Choice::Furniture(furniture), furniture.label(), true, false,
+                        28 + i as i32 * (wide + 10), 161, wide, 92);
+                }
+            } else {
+                for (i, wagon) in Wagon::ALL.into_iter().enumerate() {
+                    button(Choice::Wagon(wagon), wagon.label(), true, false,
+                        28 + (i % 3) as i32 * (wide + 10), 161 + (i / 3) as i32 * 103, wide, 92);
+                }
+            }
+            let affordable = if ui.furniture_tab { game.can_craft_furniture(ui.furniture) } else { game.can_craft(ui.wagon) };
+            button(Choice::Build, if affordable { "Изготовить" } else { "Мало материалов" },
+                affordable, true, frame.w - 234, 386, 206, 44);
+            button(Choice::Close, "Закрыть", true, false, 28, 386, 128, 44);
+        }
+        Page::Furnish(index) => {
+            for (i, furniture) in Furniture::ALL.into_iter().enumerate() {
+                let installed = game.has_wagon_furniture(index, furniture);
+                let label = match (furniture, installed) {
+                    (Furniture::Table, false) => "Поставить стол",
+                    (Furniture::Cupboard, false) => "Поставить шкаф",
+                    (Furniture::Table, true) => "Стол установлен",
+                    (Furniture::Cupboard, true) => "Шкаф установлен",
+                };
+                row(Choice::Place(furniture), label, !installed && game.furniture_count(furniture) > 0, true, 152 + i as i32 * 53);
+            }
+            row(Choice::Close, "Закрыть", true, false, 275);
+        }
+        Page::Cargo => {
+            let capacity = game.cargo_capacity();
+            let can_store = (game.wood > 0 && game.cargo_wood < capacity) || (game.metal > 0 && game.cargo_metal < capacity);
+            row(Choice::Store, "Убрать материалы на склад", can_store, true, 173);
+            row(Choice::Take, "Забрать материалы", game.cargo_wood + game.cargo_metal > 0, false, 225);
+            row(Choice::Close, "Закрыть", true, false, 277);
+        }
+    }
+    list
+}
+
+fn center_label(dc: Handle, area: BoxRect, y: i32, size: i32, color: Color, text: &str) {
+    let width = label_width(dc, size, text);
+    label(dc, area.x + (area.w - width) / 2, area.y + y, size, color, text);
+}
+
+fn draw_card(dc: Handle, ui: &Ui, game: &Game, button: &Button, (wood, metal): (u32, u32), description: &str, chosen: bool) {
+    let area = button.bounds;
+    area.fill(dc, if chosen || area.contains(ui.mouse) { [51, 66, 66] } else { WELL });
+    rect(dc, area.x, area.y, area.w, 2, if chosen { GOLD } else { LINE });
+    center_label(dc, area, 10, 17, PAPER, button.label);
+    center_label(dc, area, 36, 13, MUTE, description);
+    let affordable = game.wood >= wood && game.metal >= metal;
+    center_label(dc, area, 63, 14, if affordable { TEAL } else { RED }, &format!("Доски {wood}  ·  Металл {metal}"));
+}
+
+pub fn draw(dc: Handle, w: i32, h: i32, game: &Game, ui: &Ui) {
+    let area = panel(ui.page, w, h);
+    let (x, y) = (area.x + 28, area.y);
+    rect(dc, area.x + 8, y + 9, area.w, area.h, [14, 23, 26]);
+    area.fill(dc, PANEL);
+    rect(dc, area.x, y, 4, area.h, GOLD);
+    rect(dc, x, y + 28, 44, 3, GOLD);
+    let title = match ui.page {
+        Page::Title => "Пыльный перегон",
+        Page::Pause => "Пауза",
+        Page::ConfirmNew => "Начать новый рейс?",
+        Page::ConfirmDelete => "Удалить сохранение?",
+        Page::Craft => "Верстак",
+        Page::Furnish(_) => "Обстановка вагона",
+        Page::Cargo => "Складской вагон",
+        Page::Playing => return,
+    };
+    label(dc, x, y + 43, if ui.page == Page::Title { 35 } else { 29 }, PAPER, title);
+    match ui.page {
+        Page::Title => {
+            label(dc, x, y + 94, 16, MUTE, "Выживание на поезде в пустыне");
+            rect(dc, x, y + 134, area.w - 56, 55, WELL);
+            match ui.state {
+                SaveState::Ready(summary) => {
+                    label(dc, x+12, y+141, 13, TEAL, "СОХРАНЁННЫЙ РЕЙС");
+                    label(dc, x+12, y+161, 15, PAPER, &format!("День {}  ·  {:.2} км  ·  Вагонов {}", summary.day,
+                        summary.distance as f64 / 1000.0, summary.wagons));
+                }
+                SaveState::Empty => { label(dc, x+12, y+152, 15, MUTE, "Сохранений пока нет"); }
+                SaveState::Damaged => { label(dc, x+12, y+152, 15, RED, "Сохранение не читается"); }
+            }
+        }
+        Page::ConfirmNew | Page::ConfirmDelete => {
+            label(dc, x, y+102, 16, MUTE, if ui.page == Page::ConfirmNew {
+                "Существующий рейс будет заменён."
+            } else { "Прогресс этого рейса будет удалён." });
+        }
+        Page::Craft => {
+            label(dc, x, y+83, 16, MUTE, &format!("В рюкзаке   Доски {}  ·  Металлолом {}", game.wood, game.metal));
+        }
+        Page::Furnish(index) => {
+            label(dc, x, y+94, 16, TEAL, &format!("Вагон {}  ·  Столов {}  ·  Шкафов {}", index+1, game.furniture_stock.0, game.furniture_stock.1));
+            label(dc, x, y+117, 15, MUTE, "Изготовь мебель на верстаке или найди в доме.");
+        }
+        Page::Cargo => {
+            let capacity = game.cargo_capacity();
+            label(dc, x, y+96, 16, TEAL, &format!("На складе  ·  Доски {}/{capacity}  ·  Металл {}/{capacity}", game.cargo_wood, game.cargo_metal));
+            label(dc, x, y+123, 16, MUTE, &format!("В рюкзаке  ·  Доски {}  ·  Металл {}", game.wood, game.metal));
+        }
+        Page::Pause => { label(dc, x, y+80, 14, MUTE, "Автосохранение каждые 20 секунд"); }
+        Page::Playing => {}
+    }
+    for button in buttons(ui, w, h, game) {
+        let bounds = button.bounds;
+        match button.choice {
+            Choice::Wagon(wagon) => draw_card(dc, ui, game, &button, wagon.recipe(), wagon.description(), ui.wagon == wagon),
+            Choice::Furniture(furniture) => draw_card(dc, ui, game, &button, furniture.recipe(),
+                &format!("В рюкзаке: {}", game.furniture_count(furniture)), ui.furniture == furniture),
+            _ => {
+                let hovered = button.enabled && bounds.contains(ui.mouse);
+                let color = if !button.enabled { [29, 42, 46] }
+                    else if button.emphasized && hovered { [255, 207, 123] }
+                    else if button.emphasized { GOLD } else if hovered { [50, 67, 68] } else { WELL };
+                bounds.fill(dc, color);
+                let ink = if !button.enabled { [114,133,132] } else if button.emphasized { PANEL } else { PAPER };
+                center_label(dc, bounds, if bounds.h < 38 { 7 } else { 10 }, 16, ink, button.label);
+            }
+        }
+    }
+    if !ui.status.is_empty() {
+        label(dc, x, y + area.h - 25, 14, TEAL, &ui.status);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click(ui: &mut Ui, game: &mut Game, slot: &Slot, choice: Choice) {
+        let button = buttons(ui, 1084, 681, game).into_iter()
+            .find(|button| button.choice == choice && button.enabled).unwrap();
+        ui.mouse = Point { x: button.bounds.x + 5, y: button.bounds.y + 5 };
+        let observed = ui.hovered(1084, 681, game).unwrap();
+        assert!(observed == choice && ui.apply(observed, game, slot));
+    }
+
+    #[test]
+    fn recipe_cards_select_a_wagon_and_furniture_without_accidental_purchase() {
+        let slot = Slot::isolated();
+        let mut game = Game::new();
+        game.interact();
+        game.x = -0.37;
+        game.z = -2.05;
+        game.y = crate::game::DECK;
+        game.wood = 24;
+        game.metal = 27;
+        let mut ui = Ui::playing();
+        ui.open(Page::Craft, &game);
+        click(&mut ui, &mut game, &slot, Choice::Wagon(Wagon::Shelter));
+        assert!(game.wagons.is_empty());
+        click(&mut ui, &mut game, &slot, Choice::Build);
+        click(&mut ui, &mut game, &slot, Choice::Wagon(Wagon::Cargo));
+        click(&mut ui, &mut game, &slot, Choice::Build);
+        assert_eq!(game.wagons, [Wagon::Shelter, Wagon::Cargo]);
+        click(&mut ui, &mut game, &slot, Choice::FurnitureTab);
+        click(&mut ui, &mut game, &slot, Choice::Furniture(Furniture::Cupboard));
+        click(&mut ui, &mut game, &slot, Choice::Build);
+        assert_eq!(game.furniture_stock, (0, 1));
+        assert_eq!((game.wood, game.metal), (2, 10));
+        assert!(buttons(&ui, 1084, 681, &game).into_iter()
+            .any(|button| button.choice == Choice::Build && !button.enabled));
+    }
+
+    #[test]
+    fn new_continue_and_delete_work_through_menu_buttons() {
+        let slot = Slot::isolated();
+        let mut game = Game::new();
+        let mut ui = Ui::new(&slot);
+        assert!(ui.default_title_choice() == Some(Choice::New));
+        click(&mut ui, &mut game, &slot, Choice::New);
+        assert!(ui.page == Page::Playing);
+        game.train = 70.0;
+        ui.escape(&game);
+        click(&mut ui, &mut game, &slot, Choice::ToTitle);
+        game = Game::new();
+        let mut ui = Ui::new(&slot);
+        click(&mut ui, &mut game, &slot, Choice::Continue);
+        assert_eq!(game.distance(), 70);
+
+        ui.escape(&game);
+        click(&mut ui, &mut game, &slot, Choice::ToTitle);
+        click(&mut ui, &mut game, &slot, Choice::Delete);
+        assert!(slot.read().unwrap().is_some());
+        click(&mut ui, &mut game, &slot, Choice::Close);
+        assert!(slot.read().unwrap().is_some());
+        click(&mut ui, &mut game, &slot, Choice::Delete);
+        click(&mut ui, &mut game, &slot, Choice::ConfirmDelete);
+        assert!(slot.read().unwrap().is_none());
+        assert!(ui.default_title_choice() == Some(Choice::New));
+    }
+}
