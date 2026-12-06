@@ -6,6 +6,7 @@ use crate::game::Game;
 use crate::render::{DrawVertex, Scene, hud, scenery};
 use crate::ui::{Page, Ui};
 
+const SHADOW_SIZE: u32 = 2048;
 const DEPTH_FORMAT: vk::TextureFormat = vk::TextureFormat::Depth32Float;
 const OVERLAY_FORMAT: vk::TextureFormat = vk::TextureFormat::Bgra8Unorm;
 const VERTEX_ATTRIBUTES: [vk::VertexAttribute; 3] =
@@ -128,6 +129,9 @@ fn buffer(device: &vk::Device, name: &str, size: u64, usage: vk::BufferUsages) -
 struct Program {
     scene: vk::RenderPipeline,
     overlay: vk::RenderPipeline,
+    shadow: vk::RenderPipeline,
+    shadow_view: vk::TextureView,
+    shadow_group: vk::BindGroup,
     frame_buffer: vk::Buffer,
     frame_group: vk::BindGroup,
     overlay_layout: vk::BindGroupLayout,
@@ -159,6 +163,35 @@ impl Program {
             entries: &[vk::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() }],
         });
 
+        let shadow_layout = device.create_bind_group_layout(&vk::BindGroupLayoutDescriptor {
+            label: Some("Sun shadow map layout"),
+            entries: &[
+                vk::BindGroupLayoutEntry {
+                    binding: 0, visibility: vk::ShaderStages::FRAGMENT,
+                    ty: vk::BindingType::Texture { sample_type: vk::TextureSampleType::Depth,
+                        view_dimension: vk::TextureViewDimension::D2, multisampled: false }, count: None,
+                },
+                vk::BindGroupLayoutEntry {
+                    binding: 1, visibility: vk::ShaderStages::FRAGMENT,
+                    ty: vk::BindingType::Sampler(vk::SamplerBindingType::Comparison), count: None,
+                },
+            ],
+        });
+        let shadow_view = texture(device, "Sun shadow depth", extent(SHADOW_SIZE, SHADOW_SIZE), DEPTH_FORMAT,
+            vk::TextureUsages::RENDER_ATTACHMENT | vk::TextureUsages::TEXTURE_BINDING)
+            .create_view(&Default::default());
+        let shadow_sampler = device.create_sampler(&vk::SamplerDescriptor {
+            label: Some("Filtered sun shadows"), compare: Some(vk::CompareFunction::LessEqual),
+            mag_filter: vk::FilterMode::Linear, min_filter: vk::FilterMode::Linear, ..Default::default()
+        });
+        let shadow_group = device.create_bind_group(&vk::BindGroupDescriptor {
+            label: Some("Sun shadow map"), layout: &shadow_layout,
+            entries: &[
+                vk::BindGroupEntry { binding: 0, resource: vk::BindingResource::TextureView(&shadow_view) },
+                vk::BindGroupEntry { binding: 1, resource: vk::BindingResource::Sampler(&shadow_sampler) },
+            ],
+        });
+
         let scene_vertex = device.create_shader_module(vk::ShaderModuleDescriptor {
             label: Some("Desert vertex"),
             source: vk::ShaderSource::Glsl {
@@ -182,9 +215,9 @@ impl Program {
             source: vk::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/overlay.wgsl"))),
         });
         let color_target = [Some(vk::ColorTargetState { format, blend: None, write_mask: vk::ColorWrites::ALL })];
-        let pipelines = |name, bind_layout, vertex, vertex_entry, fragment, fragment_entry, buffers, depth_test| {
+        let pipelines = |name, group_layouts, vertex, vertex_entry, fragment, fragment_entry, buffers, depth_test| {
             let layout = device.create_pipeline_layout(&vk::PipelineLayoutDescriptor {
-                label: Some(name), bind_group_layouts: &[bind_layout], push_constant_ranges: &[],
+                label: Some(name), bind_group_layouts: group_layouts, push_constant_ranges: &[],
             });
             device.create_render_pipeline(&vk::RenderPipelineDescriptor {
                 label: Some(name), layout: Some(&layout),
@@ -204,10 +237,32 @@ impl Program {
         let scene_buffers = [vk::VertexBufferLayout {
             array_stride: size_of::<DrawVertex>() as u64, step_mode: vk::VertexStepMode::Vertex, attributes: &VERTEX_ATTRIBUTES,
         }];
-        let scene = pipelines("World pipeline", &frame_layout, &scene_vertex, "main", &scene_fragment, "main", &scene_buffers, true);
-        let overlay = pipelines("HUD pipeline", &overlay_layout, &overlay_shader, "full_screen",
+        let world_layouts = [&frame_layout, &shadow_layout];
+        let scene = pipelines("World pipeline", &world_layouts[..], &scene_vertex, "main", &scene_fragment, "main", &scene_buffers, true);
+        let overlay = pipelines("HUD pipeline", &[&overlay_layout][..], &overlay_shader, "full_screen",
             &overlay_shader, if format.is_srgb() { "draw_srgb" } else { "draw_unorm" }, &[], false);
-        Self { scene, overlay, frame_buffer, frame_group, overlay_layout }
+        let shadow_shader = device.create_shader_module(vk::ShaderModuleDescriptor {
+            label: Some("Sun shadow vertex"),
+            source: vk::ShaderSource::Glsl {
+                shader: Cow::Borrowed(concat!(include_str!("shaders/frame.glsl"), "\n", include_str!("shaders/shadow.vert"))),
+                stage: vk::naga::ShaderStage::Vertex, defines: Default::default(),
+            },
+        });
+        let layout = device.create_pipeline_layout(&vk::PipelineLayoutDescriptor {
+            label: Some("Sun shadow pipeline layout"), bind_group_layouts: &[&frame_layout], push_constant_ranges: &[],
+        });
+        let shadow = device.create_render_pipeline(&vk::RenderPipelineDescriptor {
+            label: Some("Sun shadow pipeline"), layout: Some(&layout),
+            vertex: vk::VertexState { module: &shadow_shader, entry_point: "main",
+                compilation_options: Default::default(), buffers: &scene_buffers },
+            fragment: None, primitive: Default::default(),
+            depth_stencil: Some(vk::DepthStencilState {
+                format: DEPTH_FORMAT, depth_write_enabled: true, depth_compare: vk::CompareFunction::Less,
+                stencil: Default::default(), bias: vk::DepthBiasState { constant: 2, slope_scale: 1.1, clamp: 0.0 },
+            }),
+            multisample: Default::default(), multiview: None,
+        });
+        Self { scene, overlay, shadow, shadow_view, shadow_group, frame_buffer, frame_group, overlay_layout }
     }
 }
 
@@ -354,6 +409,24 @@ impl Renderer {
             vk::ImageDataLayout { offset: 0, bytes_per_row: Some(size.width * 4), rows_per_image: Some(size.height) }, size,
         );
 
+        {
+            let mut shadows = encoder.begin_render_pass(&vk::RenderPassDescriptor {
+                label: Some("Sun shadow pass"), color_attachments: &[],
+                depth_stencil_attachment: Some(vk::RenderPassDepthStencilAttachment {
+                    view: &self.program.shadow_view,
+                    depth_ops: Some(vk::Operations { load: vk::LoadOp::Clear(1.0), store: vk::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None, occlusion_query_set: None,
+            });
+            if game.darkness() < 0.98 {
+                shadows.set_pipeline(&self.program.shadow);
+                shadows.set_bind_group(0, &self.program.frame_group, &[]);
+                shadows.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+                shadows.draw(3..self.world_vertices.len() as u32, 0..1);
+            }
+        }
+
         let mut pass = encoder.begin_render_pass(&vk::RenderPassDescriptor {
             label: Some("Vulkan world and HUD"),
             color_attachments: &[Some(vk::RenderPassColorAttachment {
@@ -368,6 +441,7 @@ impl Renderer {
         });
         pass.set_pipeline(&self.program.scene);
         pass.set_bind_group(0, &self.program.frame_group, &[]);
+        pass.set_bind_group(1, &self.program.shadow_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.draw(0..self.world_vertices.len() as u32, 0..1);
         pass.set_pipeline(&self.program.overlay);
@@ -451,7 +525,7 @@ impl Renderer {
         menu.open(Page::Craft, &game);
         let craft = self.sample(&game, &menu, &[((w-740.min(w-40))/2 + 12,h/2)])?[0];
         let close = |a: [u8; 3], b: [u8; 3]| a.into_iter().zip(b).all(|(a,b)| a.abs_diff(b) <= 2);
-        if day[0][2] > day[0][0] && day[1][0] > day[1][2] && night[0][0] < day[0][0]
+        if day[0][1] > 80 && day[1][0] > day[1][2] && night[0][0] + 30 < day[0][0]
             && turned != straight && storm != clear && close(aim, [255,242,211]) && close(title, [23,33,37]) && close(craft, [23,33,37])
         {
             Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, crosshair, title and crafting", self.adapter))

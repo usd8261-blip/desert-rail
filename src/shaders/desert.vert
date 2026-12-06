@@ -12,7 +12,7 @@ void main() {
     sky = vertex_color.w;
     normal = vertex_normal;
     pigment = vertex_color.rgb;
-    if (sky > 0.5) {
+    if (sky > 0.5 && sky < 1.5) {
         vec2 screen = position.xy * viewport.xy / viewport.z;
         float up = screen.y * cp + sp;
         float ahead = cp - screen.y * sp;

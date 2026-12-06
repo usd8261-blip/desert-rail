@@ -4,7 +4,8 @@ layout(location = 2) in vec3 pigment;
 layout(location = 3) flat in float sky;
 layout(location = 0) out vec4 pixel;
 
-const vec3 sun = vec3(-0.55, 0.28, 0.786829);
+layout(set = 1, binding = 0) uniform texture2D shadow_map;
+layout(set = 1, binding = 1) uniform samplerShadow shadow_filter;
 const vec3 haze = vec3(0.89, 0.67, 0.46);
 const vec3 night_haze = vec3(0.095, 0.127, 0.183);
 
@@ -26,20 +27,35 @@ float shade_box(vec2 p, vec2 center, vec2 half_size) {
     return 1.0 - smoothstep(-0.32, 0.85, max(d.x, d.y));
 }
 
+float sunlight(vec3 p, vec3 n) {
+    vec3 shadow = sun_projection(p + n * 0.065);
+    float edge = max(abs(shadow.x), abs(shadow.y));
+    if (edge >= 0.99 || shadow.z <= 0.0 || shadow.z >= 1.0) { return 1.0; }
+    vec2 uv = vec2(shadow.x, -shadow.y) * 0.5 + 0.5;
+    float total = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        vec2 shift = vec2((i % 2 == 0 ? -1.0 : 1.0), (i < 2 ? -1.0 : 1.0)) / 2048.0;
+        total += texture(sampler2DShadow(shadow_map, shadow_filter), vec3(uv + shift, shadow.z - 0.0004));
+    }
+    return mix(total * 0.25, 1.0, smoothstep(0.79, 0.99, edge));
+}
+
 void main() {
     vec3 color;
     float night = light_cycle.x;
     vec3 fog_color = mix(haze, night_haze, night);
-    if (sky > 0.5) {
+    if (sky > 0.5 && sky < 1.5) {
         vec3 ray = normalize(world);
         float altitude = clamp(ray.y, 0.0, 1.0);
         float glow = max(dot(ray, sun), 0.0);
         color = mix(haze, vec3(0.23, 0.47, 0.59), pow(altitude, 0.44));
         color += vec3(0.27, 0.15, 0.055) * pow(glow, 23.0);
         color += vec3(0.44, 0.27, 0.11) * smoothstep(0.9991, 0.99945, glow);
-        vec2 clouds = ray.xz / (altitude + 0.23) * vec2(3.2, 9.0);
-        float wisps = smoothstep(0.57, 0.83, noise(clouds) * 0.72 + noise(clouds * 2.7) * 0.28);
-        color = mix(color, vec3(0.96, 0.78, 0.61), wisps * smoothstep(0.02, 0.2, altitude) * 0.38);
+        vec2 clouds = ray.xz / (altitude + 0.22) * vec2(2.4, 6.4);
+        float density = noise(clouds) * 0.57 + noise(clouds * 2.3) * 0.28 + noise(clouds * 5.1) * 0.15;
+        float wisps = smoothstep(0.51, 0.72, density) * smoothstep(0.02, 0.22, altitude);
+        vec3 cloud_tint = mix(vec3(0.69,0.68,0.63), vec3(1.0,0.86,0.66), pow(glow, 6.0));
+        color = mix(color, cloud_tint, wisps * 0.54);
         vec3 night_sky = mix(night_haze, vec3(0.031, 0.05, 0.10), pow(altitude, 0.46));
         vec3 moon = normalize(vec3(0.31, 0.26, 0.91));
         float lunar = max(dot(ray, moon), 0.0);
@@ -54,7 +70,7 @@ void main() {
     } else {
         vec3 n = normalize(normal);
         float distance_to_eye = length(world - eye.xyz);
-        float sunlit = max(dot(n, sun), 0.0);
+
         vec2 p = world.xz + vec2(0.0, texture_origin.x) + world.y * vec2(0.71, 0.47);
         float grain = noise(p * 21.0) - 0.5;
         float mottling = noise(p * 1.75) - 0.5;
@@ -64,8 +80,17 @@ void main() {
         float close_detail = 1.0 - smoothstep(9.0, 55.0, distance_to_eye);
         float textured = 1.0 + broad * 0.18 + mottling * 0.19
                         + close_detail * (grain * 0.11 + ripples * sand * max(n.y, 0.0) * 0.047);
-        vec3 ambient = mix(vec3(0.47, 0.51, 0.59), vec3(0.66, 0.68, 0.70), n.y * 0.5 + 0.5);
-        vec3 light = ambient + vec3(0.56, 0.43, 0.28) * sunlit;
+        vec3 viewer = normalize(eye.xyz - world);
+        float steel = smoothstep(0.015, 0.13, pigment.b - pigment.r)
+            * smoothstep(0.2, 0.48, pigment.g) * (1.0 - sand);
+        float ridge = cos(dot(p, vec2(6.6, 3.0)) + noise(p * 0.43) * 6.0);
+        vec3 surf = normalize(n + vec3(ridge, 0.0, ridge * 0.4) * sand * close_detail * max(n.y, 0.0) * 0.095);
+        float direct = max(dot(surf, sun), 0.0);
+        float visibility = night < 0.98 ? sunlight(world, n) : 1.0;
+        float shine = pow(max(dot(surf, normalize(sun + viewer)), 0.0), mix(19.0, 53.0, steel));
+        vec3 ambient = mix(vec3(0.47, 0.40, 0.34), vec3(0.67, 0.74, 0.82), surf.y * 0.5 + 0.5);
+        vec3 light = ambient + vec3(0.66, 0.48, 0.30) * direct * visibility;
+        vec3 glint = vec3(1.0, 0.89, 0.74) * shine * (0.025 + steel * 0.22) * visibility * (1.0 - night);
         vec3 lantern = vec3(1.0, 0.79, 0.50);
         float near_light = (1.0 - smoothstep(1.0, 14.0, distance_to_eye)) * light_cycle.z;
         float flash = light_cycle.y * (1.0 - smoothstep(0.3, 10.0, distance_to_eye));
@@ -91,7 +116,7 @@ void main() {
         float loading_lamp = station_light.z * (1.0 - smoothstep(0.9, 10.1, length(station_delta)));
         vec3 night_light = moonlight + lantern * (near_light * 0.73 + lamp * 0.90 + room * 0.40 + loading_lamp * 1.15)
             + vec3(0.82, 0.93, 1.0) * flood * 1.05;
-        color = pigment * (mix(light, night_light, night) + lantern * flash * 0.75) * textured;
+        color = pigment * (mix(light, night_light, night) + lantern * flash * 0.75) * textured + glint;
 
         if (world.y < 0.11 && n.y > 0.8) {
             vec2 ground = world.xz;
@@ -101,7 +126,9 @@ void main() {
             }
             color *= 1.0 - shadow * 0.33;
         }
-        float dust = 1.0 - exp(-distance_to_eye * (0.0058 + weather.x * 0.039));
+        if (sky > 1.5) { color = max(color, pigment * mix(0.76, 0.98, night)); }
+        float low_dust = exp(-max(world.y, 0.0) * 0.16);
+        float dust = 1.0 - exp(-distance_to_eye * (0.0038 + low_dust * 0.002 + weather.x * 0.05));
         color = mix(color, fog_color, dust * 0.88);
     }
     vec2 uv = gl_FragCoord.xy / (viewport.xy * 2.0) - 0.5;

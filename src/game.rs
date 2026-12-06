@@ -31,12 +31,16 @@ pub struct Zombie {
     pub y: f32,
     pub yaw: f32,
     pub stride: f32,
+    pub appearance: u8,
     attack: f32,
 }
 
 impl Zombie {
+    fn appearance_at(x: f32, z: f32) -> u8 {
+        (mix_seed(u64::from(x.to_bits()) << 32 | u64::from(z.to_bits())) % 3) as u8
+    }
     fn new(x: f32, z: f32, y: f32) -> Self {
-        Self { x, z, y, yaw: 0.0, stride: 0.0, attack: 0.25 }
+        Self { x, z, y, yaw: 0.0, stride: 0.0, attack: 0.25, appearance: Self::appearance_at(x, z) }
     }
 }
 

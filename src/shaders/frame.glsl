@@ -21,3 +21,15 @@ vec3 display_color(vec3 color) {
     }
     return color;
 }
+
+const vec3 sun = vec3(-0.55, 0.28, 0.786829);
+
+vec3 sun_projection(vec3 point) {
+    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), sun));
+    vec3 up = cross(sun, right);
+    float texel = 116.0 / 2048.0;
+    vec3 center = vec3(eye.x, 0.0, eye.z);
+    vec2 anchor = floor(vec2(dot(center, right), dot(center, up)) / texel) * texel;
+    vec2 projected = vec2(dot(point, right), dot(point, up)) - anchor;
+    return vec3(projected / 58.0, 0.5 - dot(point - center, sun) / 210.0);
+}

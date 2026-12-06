@@ -85,6 +85,7 @@ pub(crate) struct Scene {
     pub(crate) angles: [f32; 4],
     pub(crate) focal: f32,
     track_transform: Option<(f32, f32, f32, f32)>,
+    emissive: bool,
     pub(crate) vertices: Vec<DrawVertex>,
 }
 
@@ -102,7 +103,7 @@ impl Scene {
         Self {
             eye, angles: [sin, cos, pitch_sin, pitch_cos],
             focal: (h as f32 * 0.83).min(w as f32 * 0.95),
-            track_transform: None, vertices,
+            track_transform: None, emissive: false, vertices,
         }
     }
 
@@ -135,7 +136,11 @@ impl Scene {
         }
         for edge in 1..vertices.len()-1 {
             let triangle = [vertices[0], vertices[edge], vertices[edge+1]].map(transform);
-            self.vertices.extend(triangle.map(|position| DrawVertex::new(position, normal, color)));
+            self.vertices.extend(triangle.map(|position| {
+                let mut vertex = DrawVertex::new(position, normal, color);
+                if self.emissive { vertex.color[3] = 2.0; }
+                vertex
+            }));
         }
     }
 
@@ -325,6 +330,14 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
             scene.block([door, 0.0, z + dz], [0.3, 2.9, 2.5], wall);
         }
         scene.block([door, 2.15, z], [0.3, 0.75, 1.8], wall);
+        let plank = [117,88,60];
+        let side = x.signum();
+        scene.block([door-side*0.70,0.017,z], [1.32,0.10,2.0], plank);
+        scene.block([door-side*0.61,2.35,z], [1.42,0.10,2.43], [119,79,61]);
+        for dz in [-0.99,0.99] {
+            scene.block([door-side*1.02,0.02,z+dz], [0.115,2.37,0.115], plank);
+            scene.block([door,0.03,z+dz*0.91], [0.39,2.14,0.11], plank);
+        }
         let roof = [[x-3.85,2.9,z-3.8],[x-3.85,2.9,z+3.8],[x,4.0,z+3.8],[x,4.0,z-3.8],
                     [x+3.85,2.9,z-3.8],[x+3.85,2.9,z+3.8]];
         scene.face(&[roof[0],roof[1],roof[2],roof[3]], [111,66,56]);
@@ -384,11 +397,18 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
 
 fn draw_locomotive(scene: &mut Scene) {
     let z = 0.0;
-    let teal = [50, 106, 105];
+    let teal = [42, 111, 106];
     for x in [-1.2, 1.2] {
         for dz in [-2.8, -1.6, 1.7, 2.9] {
             scene.cylinder([x,0.49,z+dz], 0.45, 0.42, 0, [48,49,47]);
-            scene.cylinder([x * 1.19,0.49,z+dz], 0.19, 0.09, 0, [133,91,61]);
+            scene.cylinder([x*1.14,0.49,z+dz], 0.38, 0.06, 0, [94,66,51]);
+            scene.cylinder([x*1.19,0.49,z+dz], 0.16, 0.09, 0, [143,109,66]);
+            for spoke in 0..6 {
+                let (s,c) = (spoke as f32 * std::f32::consts::TAU / 6.0).sin_cos();
+                let mut wheel = Model::new(scene, [x*1.19,0.49,z+dz], 0.0, 0.0);
+                wheel.limb([0.0,s*0.115,c*0.115], [0.0,s*0.33,c*0.33],
+                    [0.025,0.031], [0.024,0.027], [144,99,66]);
+            }
         }
     }
     scene.block([0.0,0.75,z-0.105], [2.95,DECK-0.75,8.71], [53,53,49]);
@@ -407,8 +427,16 @@ fn draw_locomotive(scene: &mut Scene) {
     scene.cylinder([0.0,2.10,z+3.84], 0.93, 0.15, 2, [54,63,61]);
     scene.cylinder([0.0,2.10,z+3.94], 0.71, 0.085, 2, [78,88,84]);
     scene.cylinder([0.0,2.71,z+3.96], 0.25, 0.23, 2, [117,91,57]);
+    scene.emissive = true;
     scene.cylinder([0.0,2.71,z+4.10], 0.18, 0.08, 2, [255,227,144]);
+    scene.emissive = false;
     scene.block([0.0,0.72,z+4.18], [2.97,0.45,0.20], [145,72,48]);
+    for i in -5..=5 {
+        let x = i as f32 * 0.20;
+        scene.face(&[[x*1.18-0.059,0.37,z+4.68],[x*1.18+0.059,0.37,z+4.68],
+            [x+0.047,0.92,z+4.25],[x-0.047,0.92,z+4.25]], [119,80,54]);
+    }
+    scene.block([0.0,0.35,z+4.66], [2.50,0.062,0.073], [103,82,61]);
     for side in [-1.0, 1.0] {
         scene.block([side*1.14,1.15,z+0.67], [0.15,0.11,5.75], [126,93,60]);
         scene.block([side*1.36,0.47,z+2.18], [0.14,0.14,2.38], [137,108,76]);
@@ -446,8 +474,15 @@ fn draw_locomotive(scene: &mut Scene) {
     scene.block([BENCH_X,2.02,bench_z+0.09], [0.32,0.13,0.26], [90,103,103]);
     scene.block([BENCH_X+0.18,2.12,bench_z+0.09], [0.13,0.095,0.30], [71,88,92]);
     scene.block([BENCH_X-0.09,2.03,bench_z-0.24], [0.105,0.073,0.22], [142,111,73]);
-    scene.cylinder([0.0,3.31,z+2.94], 0.29, 0.84, 1, [56,64,61]);
-    scene.cylinder([0.0,3.76,z+2.94], 0.39, 0.18, 1, [59,64,60]);
+    scene.cylinder([0.0,3.21,z+2.94], 0.35, 0.30, 1, [68,83,78]);
+    let mut chimney = Model::new(scene, [0.0,0.0,z+2.94], 0.0, 0.0);
+    chimney.limb([0.0,3.27,0.0], [0.0,3.95,0.0], [0.23,0.23], [0.37,0.37], [62,72,70]);
+    scene.cylinder([0.0,3.91,z+2.94], 0.39, 0.10, 1, [92,96,81]);
+    scene.cylinder([0.0,3.968,z+2.94], 0.28, 0.029, 1, [39,43,41]);
+    for dz in [0.60, 1.44] {
+        scene.cylinder([0.0,3.12,z+dz], 0.24, 0.26, 1, [129,99,61]);
+        scene.cylinder([0.0,3.27,z+dz], 0.20, 0.08, 1, [161,123,73]);
+    }
     for x in [-1.34, 1.34] {
         scene.block([x * 1.03,1.39,z-1.95], [0.11,0.12,2.6], GOLD);
     }
@@ -718,6 +753,33 @@ impl<'a> Model<'a> {
         Self { scene, origin, axes, eye }
     }
 
+    fn limb(&mut self, from: Vertex, to: Vertex, base: [f32; 2], tip: [f32; 2], color: Color) {
+        let delta: Vertex = std::array::from_fn(|i| to[i] - from[i]);
+        let length = delta.iter().map(|value| value * value).sum::<f32>().sqrt();
+        let direction = delta.map(|value| value / length);
+        let reference = if direction[1].abs() > 0.94 { [0.0,0.0,1.0] } else { [0.0,1.0,0.0] };
+        let cross = |a: Vertex,b: Vertex| [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+        let right = cross(direction, reference);
+        let scale = right.iter().map(|value| value * value).sum::<f32>().sqrt();
+        let right = right.map(|value| value / scale);
+        let up = cross(right, direction);
+        let local = |center: Vertex, r: [f32; 2], i: usize| {
+            let (s,c) = ((i as f32 + 0.5) * std::f32::consts::TAU / 8.0).sin_cos();
+            std::array::from_fn(|j| center[j] + right[j]*r[0]*c + up[j]*r[1]*s)
+        };
+        let world = |p: Vertex| std::array::from_fn(|j|
+            self.origin[j] + (0..3).map(|k| self.axes[k][j] * p[k]).sum::<f32>());
+        for i in 0..8 {
+            let a = local(from,base,i);
+            let b = local(from,base,i+1);
+            let c = local(to,tip,i+1);
+            let d = local(to,tip,i);
+            self.scene.face(&[world(a),world(b),world(c),world(d)], color);
+            self.scene.face(&[world(from),world(b),world(a)], color);
+            self.scene.face(&[world(to),world(d),world(c)], color);
+        }
+    }
+
     fn part(&mut self, [x, y, z]: Vertex, [width, height, depth]: Vertex, color: Color) {
         let [a, b] = [x - width * 0.5, x + width * 0.5];
         let [c, d] = [z - depth * 0.5, z + depth * 0.5];
@@ -738,23 +800,48 @@ impl<'a> Model<'a> {
 
 fn draw_zombie(scene: &mut Scene, zombie: &Zombie) {
     let mut model = Model::new(scene, [zombie.x,zombie.y,zombie.z], zombie.yaw, 0.0);
-    let coat = [98,91,67];
-    let cloth = [57,69,66];
-    let skin = [120,151,108];
-    let step = zombie.stride.sin() * 0.20;
+    let (coat, trousers, skin) = match zombie.appearance {
+        0 => ([98,113,102], [57,70,75], [131,155,128]),
+        1 => ([127,83,60], [68,74,71], [151,148,114]),
+        _ => ([130,122,93], [68,60,55], [116,142,121]),
+    };
+    let step = zombie.stride.sin();
+    let bob = step.abs() * 0.045;
+    let lean = 0.10 + step * 0.025;
+    let height = 1.57 + bob;
+
+    model.limb([0.0,0.82+bob,-0.05], [0.0,height,lean], [0.24,0.15], [0.29,0.18], coat);
+    model.limb([0.0,height,lean], [0.0,height+0.13,lean+0.07], [0.13,0.12], [0.09,0.09], skin);
+    model.limb([0.0,height+0.10,lean+0.12], [step*0.055,height+0.45,lean+0.09], [0.11,0.12], [0.16,0.153], skin);
+    model.limb([step*0.055,height+0.41,lean+0.08], [step*0.055,height+0.50,lean+0.07],
+        [0.16,0.155], [0.105,0.102], [55,66,54]);
+    model.part([step*0.045,height+0.18,lean+0.255], [0.12,0.035,0.025], [62,72,61]);
     for side in [-1.0, 1.0] {
-        let swing = step * side;
-        model.part([side*0.15,0.10,swing], [0.23,0.78,0.24], cloth);
-        model.part([side*0.15,0.0,swing+0.07], [0.25,0.15,0.32], [66,55,47]);
-        model.part([side*0.40,1.08,-swing], [0.17,0.45,0.24], coat);
-        model.part([side*0.41,1.10,0.23-swing], [0.15,0.17,0.44], skin);
-        model.part([side*0.11,1.86,0.226], [0.070,0.052,0.025], [244,177,76]);
+        let phase = step * side;
+        let hip = [side*0.13,0.91+bob,-0.05];
+        let knee = [side*0.145,0.49+bob,0.10+phase*0.15];
+        let ankle = [side*0.16,0.09+phase.max(0.0)*0.075,phase*0.29-0.04];
+        model.limb(ankle, knee, [0.071,0.072], [0.103,0.095], trousers);
+        model.limb(knee, hip, [0.100,0.095], [0.133,0.118], trousers);
+        model.limb([ankle[0],ankle[1]+0.01,ankle[2]-0.06], [ankle[0],ankle[1]-0.024,ankle[2]+0.19],
+            [0.085,0.085], [0.083,0.052], [66,55,47]);
+
+        let shoulder = [side*0.24,height-0.06,lean];
+        let elbow = [side*0.36,1.20+bob+phase*0.09,0.23+side*0.072-phase*0.13];
+        let hand = [side*0.29,1.12+bob+phase*0.16,0.53+side*0.089-phase*0.18];
+        model.limb(elbow, shoulder, [0.081,0.077], [0.119,0.110], coat);
+        model.limb(elbow, hand, [0.074,0.072], [0.048,0.047], skin);
+        model.limb(hand, [hand[0]+side*0.014,hand[1]-0.07,hand[2]+0.062],
+            [0.062,0.047], [0.037,0.034], skin);
+        let eye = step*0.047 + side*0.070;
+        model.part([eye,height+0.294,lean+0.231], [0.078,0.044,0.041], [54,67,61]);
+        model.scene.emissive = true;
+        model.part([eye,height+0.307,lean+0.251], [0.039,0.016,0.013], [244,177,76]);
+        model.scene.emissive = false;
+        model.part([side*0.081,0.92+bob,0.098], [0.092,0.36,0.029], mix(coat, [58,72,61], 0.35));
     }
-    model.part([0.0,0.80,0.0], [0.65,0.71,0.39], coat);
-    model.part([0.0,0.81,0.006], [0.68,0.09,0.42], [64,53,43]);
-    model.part([0.0,1.49,0.02], [0.19,0.16,0.21], skin);
-    model.part([0.0,1.61,0.035], [0.44,0.43,0.37], skin);
-    model.part([0.0,2.0,0.006], [0.46,0.09,0.35], [60,69,52]);
+    model.part([0.0,0.91+bob,0.112], [0.33,0.079,0.048], [73,62,47]);
+    model.part([0.11,height-0.25,lean+0.138], [0.15,0.11,0.034], mix(coat, [54,65,58], 0.3));
 }
 
 fn draw_weapon(scene: &mut Scene, game: &Game) {
@@ -789,10 +876,7 @@ fn draw_horse(scene: &mut Scene, x: f32, y: f32, z: f32, yaw: f32, stride: f32) 
             part([lx,lift,lz+0.025+swing], [0.23,0.14,0.29], mane);
         }
     }
-    part([0.0,0.98,0.0], [0.79,0.73,1.95], coat);
-    part([0.0,1.35,0.67], [0.51,0.67,0.62], coat);
-    part([0.0,1.62,0.86], [0.45,0.65,0.48], coat);
-    part([0.0,1.97,1.20], [0.47,0.42,0.82], coat);
+    part([0.0,1.12,-0.56], [0.72,0.46,0.48], coat);
     part([0.0,1.96,1.57], [0.41,0.27,0.25], [109,70,53]);
     part([0.0,1.75,0.58], [0.33,0.48,0.22], mane);
     part([0.0,0.62,-1.01], [0.17,0.66,0.18], mane);
@@ -802,6 +886,10 @@ fn draw_horse(scene: &mut Scene, x: f32, y: f32, z: f32, yaw: f32, stride: f32) 
         part([lx,2.33,1.01], [0.10,0.30,0.14], coat);
         part([lx.signum()*0.234,2.20,1.37], [0.025,0.06,0.09], mane);
     }
+    model.limb([0.0,1.32,-0.95], [0.0,1.35,0.52], [0.34,0.35], [0.40,0.44], coat);
+    model.limb([0.0,1.35,0.52], [0.0,1.44,0.96], [0.40,0.44], [0.23,0.32], coat);
+    model.limb([0.0,1.50,0.56], [0.0,2.13,1.01], [0.25,0.34], [0.19,0.22], coat);
+    model.limb([0.0,2.18,0.93], [0.0,2.08,1.62], [0.23,0.22], [0.18,0.12], coat);
 }
 
 pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {

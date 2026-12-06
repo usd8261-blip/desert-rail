@@ -207,8 +207,10 @@ impl Wire for Zombie {
         for value in [self.x, self.z, self.y, self.yaw, self.stride, self.attack] { value.write(bytes); }
     }
     fn read(bytes: &mut &[u8]) -> io::Result<Self> {
+        let x = f32::read(bytes)?;
+        let z = f32::read(bytes)?;
         Ok(Self {
-            x: f32::read(bytes)?, z: f32::read(bytes)?, y: f32::read(bytes)?,
+            x, z, y: f32::read(bytes)?, appearance: Self::appearance_at(x, z),
             yaw: f32::read(bytes)?, stride: f32::read(bytes)?, attack: f32::read(bytes)?,
         })
     }
