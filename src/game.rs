@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, HashSet}, f32::consts::TAU};
 
-use crate::route::{FORK_LENGTH, Fork, Furniture, Route, Station, Tunnel, Wagon};
+use crate::route::{FORK_LENGTH, Fork, Furniture, Lake, Route, Station, Tunnel, Wagon};
 
 #[path = "save.rs"]
 pub mod save;
@@ -9,6 +9,7 @@ const SPACING: i64 = 190;
 const FIRST_HOUSE: i64 = 150;
 const REBASE: i64 = SPACING * 16;
 const FUEL_PER_CAN: f32 = 27.0;
+const COOLING_RANGE: f32 = 600.0;
 pub const PUMP_PRICE: u32 = 3;
 pub const DECK: f32 = 1.11;
 pub const STEPS: [(f32, f32, f32); 3] = [
@@ -54,6 +55,8 @@ pub enum Action {
     Loot(House),
     Salvage(House),
     ClearTunnel(Tunnel),
+    FillAtLake,
+    CoolEngine,
     Trade,
     Drive,
     Craft,
@@ -162,6 +165,7 @@ pub struct Game {
     pub wagons: Vec<Wagon>,
     pub recipe: Wagon,
     pub condition: f32,
+    pub cooling_remaining: f32,
     pub reserve_water: u32,
     pub cargo_wood: u32,
     pub cargo_metal: u32,
@@ -209,7 +213,7 @@ impl Game {
             shot_flash: 0.0, hit_flash: 0.0, hurt_flash: 0.0, salvage_progress: 0.0, salvage_site: None,
             origin: 0, train: 0.0, speed: 0.0, fuel: 28.0, cans: 0,
             wood: 0, metal: 0, food: 1, water: 1, hunger: 100.0, thirst: 100.0,
-            health: 100.0, wagons: Vec::new(), recipe: Wagon::Flatbed, condition: 100.0,
+            health: 100.0, wagons: Vec::new(), recipe: Wagon::Flatbed, condition: 100.0, cooling_remaining: 0.0,
             reserve_water: 0, cargo_wood: 0, cargo_metal: 0,
             furniture_stock: (0, 0), furniture_on_wagons: HashMap::new(), furniture_taken: HashMap::new(), spotlight_on: false, route_choices: HashMap::new(), dense_forks_through: -1, open_stations: HashSet::new(), cleared_tunnels: HashSet::new(),
             looted_stations: HashSet::new(), radio: String::new(), radio_time: 0.0, last_radio_fork: None,
@@ -674,8 +678,16 @@ impl Game {
         }
     }
 
+    pub fn engine_fault(&self) -> Option<&'static str> {
+        (self.condition <= 65.0 && self.cooling_remaining <= 0.0).then_some("Перегрев")
+    }
+
+    pub fn fuel_leak(&self) -> bool { self.condition <= 30.0 }
+
     pub fn update(&mut self, dt: f32, forward: f32, strafe: f32) {
         if self.dead() { return; }
+        let previous_condition = self.condition;
+        let was_overheated = self.engine_fault().is_some();
         self.notice_time -= dt;
         self.shot_cooldown -= dt;
         self.shot_flash = (self.shot_flash - dt).max(0.0);
@@ -703,6 +715,7 @@ impl Game {
                     && (fork.start..fork.start + FORK_LENGTH).contains(&self.train);
                 let limit: f32 = if depot_track { 17.0 } else { 24.0 };
                 let limit = limit.min(9.0 + self.condition * 0.30);
+                let limit = if self.engine_fault().is_some() { limit.min(15.0) } else { limit };
                 self.speed = self.speed + (limit - self.speed).clamp(-8.0 * dt, 14.0 * dt);
             } else {
                 let deceleration = if forward < 0.0 { 38.0 } else { 6.0 };
@@ -718,13 +731,20 @@ impl Game {
                 }
                 self.speed = 0.0;
             }
-            self.fuel = (self.fuel - distance * 0.115).max(0.0);
+            let fuel_per_metre = if self.fuel_leak() { 0.173 } else { 0.115 };
+            self.fuel = (self.fuel - distance * fuel_per_metre).max(0.0);
             self.condition = (self.condition - distance * 0.012).max(0.0);
+            self.cooling_remaining = (self.cooling_remaining - distance).max(0.0);
             self.train += distance;
         } else {
             self.walk(dt, forward, strafe);
         }
         self.update_zombies(dt);
+        if self.fuel_leak() && previous_condition > 30.0 {
+            self.message("Течь в топливной магистрали. В пути расход вырос.");
+        } else if self.engine_fault().is_some() && !was_overheated {
+            self.message("Локомотив перегрелся. Остановись и подойди сбоку к котлу.");
+        }
         self.update_radio(dt);
 
         // Keep local coordinates precise even after a long trip.
@@ -784,6 +804,9 @@ impl Game {
     }
 
     fn wall(&self, x: f32, z: f32) -> bool {
+        if Lake::near(self.origin, z, 14.0).is_some_and(|lake| lake.depth(x, z) < 0.86) {
+            return true;
+        }
         let (cab_x, cab_z) = self.carriage_local(x, z, self.train);
         let cabin = (-3.46..-0.60).contains(&cab_z) && cab_x.abs() < 1.37
             && (cab_x.abs() > 1.13 || cab_z > -0.83 || (cab_z < -3.19 && cab_x.abs() > 0.54));
@@ -881,6 +904,15 @@ impl Game {
     pub fn action(&self) -> Option<Action> {
         if self.aboard || self.dead() { return None; }
         if self.mounted.is_some() { return Some(Action::Dismount); }
+        let (engine_x, engine_z) = self.carriage_local(self.x, self.z, self.train);
+        if self.engine_fault().is_some() && (1.55..3.5).contains(&engine_x.abs())
+            && (-0.6..5.4).contains(&engine_z) && self.y < 1.6
+        {
+            return Some(Action::CoolEngine);
+        }
+        if Lake::near(self.origin, self.z, 15.0).is_some_and(|lake| lake.depth(self.x, self.z) < 1.16) {
+            return Some(Action::FillAtLake);
+        }
         if let Some(tunnel) = self.tunnel_near(self.z, 0.0).filter(|&tunnel| {
             self.tunnel_blocked(tunnel) && (self.x * 0.65).hypot(self.z - tunnel.blockage()) < 2.15
         }) {
@@ -1030,8 +1062,17 @@ impl Game {
                 else if self.metal < 2 { self.message("Для ремонта нужны 2 металлолома."); }
                 else {
                     self.metal -= 2;
+                    let had_leak = self.fuel_leak();
+                    let overheated = self.engine_fault().is_some();
                     self.condition = (self.condition + 35.0).min(100.0);
-                    self.message("Поезд отремонтирован. Состояние +35%.");
+                    if self.condition > 65.0 { self.cooling_remaining = 0.0; }
+                    self.message(if had_leak && !self.fuel_leak() {
+                        "Течь устранена. Проверь состояние локомотива."
+                    } else if overheated && self.engine_fault().is_none() {
+                        "Охлаждение восстановлено. Ограничение скорости снято."
+                    } else {
+                        "Локомотив отремонтирован."
+                    });
                 }
             }
             Some(Action::WagonService(Wagon::Spotlight)) => {
@@ -1050,6 +1091,24 @@ impl Game {
                 self.message("Склад: топливо ×2, металл ×8, доски ×6, патроны ×14, вода ×2.");
             }
             Some(Action::Loot(site)) => self.collect(site),
+            Some(Action::CoolEngine) => {
+                if self.water == 0 {
+                    self.message("Для охлаждения нужна одна фляга воды.");
+                } else {
+                    self.water -= 1;
+                    self.cooling_remaining = COOLING_RANGE;
+                    self.message("Локомотив охлаждён на следующие 600 м.");
+                }
+            }
+            Some(Action::FillAtLake) => {
+                if self.water < 6 {
+                    let filled = 6 - self.water;
+                    self.water = 6;
+                    self.message(format!("У озера набрано фляг: {filled}."));
+                } else {
+                    self.message("Все фляги полны.");
+                }
+            }
             Some(Action::Salvage(_) | Action::ClearTunnel(_)) => {},
             Some(Action::Trade) => {
                 if self.metal < PUMP_PRICE {
@@ -1511,6 +1570,58 @@ mod tests {
         assert!(game.distance() > 4000);
         assert!(game.origin > 0);
         assert!(!game.dead());
+    }
+
+    #[test]
+    fn lake_refills_flasks_only_near_the_bank() {
+        let mut game = Game::with_seed(11);
+        let lake = Lake::near(game.origin(), 967.0, 0.0).unwrap();
+        game.aboard = false;
+        game.water = 1;
+        game.z = lake.z;
+        game.x = Lake::X + Lake::WIDTH + 4.0;
+        assert!(!matches!(game.action(), Some(Action::FillAtLake)));
+        game.x = Lake::X + Lake::WIDTH;
+        assert!(matches!(game.action(), Some(Action::FillAtLake)));
+        game.interact();
+        game.interact();
+        assert_eq!(game.water, 6);
+        assert!(game.wall(Lake::X, lake.z));
+    }
+
+    #[test]
+    fn water_cools_engine_without_repairing_it() {
+        let mut game = Game::with_seed(11);
+        game.condition = 25.0;
+        game.water = 1;
+        game.interact();
+        assert!(matches!(game.action(), Some(Action::CoolEngine)));
+        game.interact();
+        assert_eq!((game.water, game.condition, game.cooling_remaining), (0, 25.0, COOLING_RANGE));
+        assert!(game.fuel_leak());
+        assert!(game.engine_fault().is_none());
+        game.aboard = true;
+        game.cooling_remaining = 0.1;
+        game.speed = 10.0;
+        game.update(0.03, 1.0, 0.0);
+        assert!(game.engine_fault().is_some());
+    }
+
+    #[test]
+    fn worn_locomotive_slows_and_burns_more_fuel() {
+        let mut game = Game::with_seed(11);
+        game.condition = 30.0;
+        game.speed = 15.0;
+        let fuel = game.fuel;
+        game.update(0.1, 1.0, 0.0);
+        assert_eq!(game.speed, 15.0);
+        assert!((fuel - game.fuel - 1.5 * 0.173).abs() < 0.001);
+        game.condition = 66.0;
+        let fuel = game.fuel;
+        let train = game.train;
+        game.update(0.1, 1.0, 0.0);
+        assert!(game.speed > 15.0);
+        assert!((fuel - game.fuel - (game.train - train) * 0.115).abs() < 0.001);
     }
 
     #[test]

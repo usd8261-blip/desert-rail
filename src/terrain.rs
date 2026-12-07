@@ -23,8 +23,10 @@ impl Dune {
             })
             .fold(0.0, f32::max);
         let setback = if side > 0.0 && fork.enabled(dense_through) { (1.0 - (z - station.z).abs() / 44.0).max(0.0) * 17.0 } else { 0.0 };
+        let distance = 44.0 + (seed * 3.78).cos() * 12.0 + setback + rail_clearance;
+        let lake_bank = side < 0.0 && crate::route::Lake::near(origin, z, 35.0).is_some();
         Self {
-            x: side * (44.0 + (seed * 3.78).cos() * 12.0 + setback + rail_clearance),
+            x: side * if lake_bank { distance.max(56.0) } else { distance },
             z,
             peak: 5.3 + (seed * 2.56 + side).sin() * 3.7,
         }

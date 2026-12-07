@@ -276,6 +276,7 @@ struct Frame {
     spotlight: [f32; 4],
     station_light: [f32; 4],
     tunnel: [f32; 4],
+    lake: [f32; 4],
     weather: [f32; 4],
     light_cycle: [f32; 4],
     texture_origin: [f32; 4],
@@ -294,13 +295,17 @@ impl Frame {
             .map_or([0.0; 4], |station| [station.x,station.z,1.0,0.0]);
         let tunnel = game.tunnel_near(z, 266.0).map_or([0.0; 4],
             |tunnel| [tunnel.start, tunnel.end(), crate::route::Tunnel::HALF_WIDTH, 1.0]);
+        let lake = crate::route::Lake::near(game.origin(), z, 210.0).map_or([0.0; 4], |lake| {
+            use crate::route::Lake;
+            [Lake::X, lake.z, Lake::WIDTH, Lake::LENGTH]
+        });
         Self {
             eye: [x,y,z,0.0], angles: scene.angles,
             viewport: [config.width as f32 * 0.5, config.height as f32 * 0.5, scene.focal, config.format.is_srgb() as u8 as f32],
             train: [game.train_x(), game.train, game.track_yaw(game.train), 0.0],
-            spotlight, station_light, tunnel, houses,
+            spotlight, station_light, tunnel, lake, houses,
             weather: [game.storm(), game.storm_clock, 0.0, 0.0],
-            light_cycle: [game.darkness(), game.shot_flash * 11.1, (!game.aboard) as u8 as f32, 0.0],
+            light_cycle: [game.darkness(), game.shot_flash * 11.1, (!game.aboard) as u8 as f32, game.day_clock],
             texture_origin: [game.origin().rem_euclid(65_536) as f32, 0.0, 0.0, 0.0],
         }
     }
@@ -539,15 +544,29 @@ impl Renderer {
         let dark_tunnel = self.sample(&tunnel_game, &playing, &tunnel_points)?;
         tunnel_game.spotlight_on = true;
         let lit_tunnel = self.sample(&tunnel_game, &playing, &tunnel_points)?;
+        let mut lake_game = Game::new();
+        let lake = crate::route::Lake::near(lake_game.origin(), 967.0, 3.0).ok_or("Missing test lake")?;
+        lake_game.aboard = false;
+        lake_game.x = -6.5;
+        lake_game.z = lake.z;
+        lake_game.yaw = -std::f32::consts::FRAC_PI_2;
+        lake_game.pitch = -0.14;
+        let water_points = [(w*48/100,h*51/100),(w*51/100,h*52/100),(w*53/100,h*54/100)];
+        let first_water = self.sample(&lake_game, &playing, &water_points)?;
+        lake_game.day_clock += 0.81;
+        let next_water = self.sample(&lake_game, &playing, &water_points)?;
+        let water_animates = first_water.iter().flatten().zip(next_water.iter().flatten())
+            .any(|(&a, &b)| a.abs_diff(b) >= 3);
         let brightness = |samples: &[[u8; 3]]| samples.iter().flatten().map(|&channel| u32::from(channel)).sum::<u32>();
         let close = |a: [u8; 3], b: [u8; 3]| a.into_iter().zip(b).all(|(a,b)| a.abs_diff(b) <= 2);
         if day[0][1] > 80 && day[1][0] > day[1][2] && night[0][0] + 30 < day[0][0]
             && turned != straight && storm != clear && close(aim, [255,242,211]) && close(title, [23,33,37]) && close(craft, [23,33,37])
             && brightness(&lit_tunnel) > brightness(&dark_tunnel) + 180
+            && water_animates
         {
-            Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, crosshair, title, crafting and tunnel spotlight", self.adapter))
+            Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, crosshair, title, crafting, tunnel spotlight and animated lake", self.adapter))
         } else {
-            Err(format!("Unexpected Vulkan frame: day {day:?}, night {night:?}, aim {aim:?}, title {title:?}, craft {craft:?}, dark tunnel {dark_tunnel:?}, lit tunnel {lit_tunnel:?}"))
+            Err(format!("Unexpected Vulkan frame: day {day:?}, night {night:?}, aim {aim:?}, title {title:?}, craft {craft:?}, dark tunnel {dark_tunnel:?}, lit tunnel {lit_tunnel:?}, lake {first_water:?} -> {next_water:?}"))
         }
     }
 }

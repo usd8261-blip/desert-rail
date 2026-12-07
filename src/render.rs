@@ -2,7 +2,7 @@ use crate::{DeleteObject, FillRect, Handle, Point, Rect, SelectObject, wide};
 use crate::terrain::{self, Dune, DUNE_COLUMNS, DUNE_ROWS};
 use crate::game::{Action, BENCH_X, BENCH_Z, DECK, Game, PUMP_PRICE, House, SiteKind, STEPS, Zombie, DAY_LENGTH, WAGON_LENGTH};
 
-use crate::route::{FORK_LENGTH, Route, Station, Tunnel, Wagon, Furniture};
+use crate::route::{FORK_LENGTH, Lake, Route, Station, Tunnel, Wagon, Furniture};
 use crate::ui::{self, Page, Ui};
 
 #[link(name = "gdi32")]
@@ -272,6 +272,34 @@ fn draw_tunnel(scene: &mut Scene, tunnel: Tunnel, blocked: bool) {
     }
 }
 
+fn draw_lake(scene: &mut Scene, lake: Lake) {
+    let shore = |step: i32, radius: f32, y| {
+        let angle = step as f32 * std::f32::consts::TAU / 48.0;
+        let irregular = 1.0 + 0.035 * (angle * 5.0).sin() + 0.018 * (angle * 9.0).cos();
+        [Lake::X + angle.cos() * Lake::WIDTH * radius * irregular, y,
+            lake.z + angle.sin() * Lake::LENGTH * radius * irregular]
+    };
+    for step in 0..48 {
+        scene.face(&[shore(step, 1.0, 0.035), shore(step + 1, 1.0, 0.035),
+            shore(step + 1, 1.17, 0.016), shore(step, 1.17, 0.016)], [137, 110, 75]);
+        let start = scene.vertices.len();
+        scene.face(&[[Lake::X, 0.038, lake.z], shore(step, 1.0, 0.038),
+            shore(step + 1, 1.0, 0.038)], [67, 116, 105]);
+        for vertex in &mut scene.vertices[start..] { vertex.color[3] = 3.0; }
+    }
+    for step in [4, 5, 6, 12, 14, 18, 19, 24, 27, 31, 32, 40, 42, 43] {
+        let [x, _, z] = shore(step, 1.04, 0.0);
+        for reed in -2..=2 {
+            let dx = reed as f32 * 0.17;
+            let height = 0.53 + 0.33 * (step as f32 + dx * 5.0).sin().abs();
+            scene.face(&[[x + dx - 0.05, 0.02, z], [x + dx + 0.05, 0.02, z + dx],
+                [x + dx * 1.8, height, z + dx * 1.4]], [108, 117, 68]);
+        }
+    }
+    scene.block([-3.8, 0.0, lake.z], [0.15, 1.65, 0.15], [104, 76, 49]);
+    scene.block([-3.8, 1.1, lake.z], [0.12, 0.45, 0.83], [83, 121, 105]);
+}
+
 pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
     let at = scene.eye[2];
     let section = (at / 4.0).floor() as i32;
@@ -305,6 +333,9 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
     }
     if let Some(tunnel) = game.tunnel_near(at, 266.0) {
         draw_tunnel(scene, tunnel, game.tunnel_blocked(tunnel));
+    }
+    if let Some(lake) = Lake::near(game.origin(), at, 210.0) {
+        draw_lake(scene, lake);
     }
 
     for i in (section / 5 - 8)..(section / 5 + 15) {
@@ -978,10 +1009,18 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     rect(dc, 29, 180, 211, 1, [68,67,61]);
     label(dc, 29, 185, 14, WHITE, &format!("Доски {}  ·  Металлолом {}", game.wood, game.metal));
     label(dc, 29, 205, 14, WHITE, &format!("Канистры {}  ·  Вагоны {}", game.cans, game.wagons.len()));
-    let condition = if game.reserve_water > 0 {
+    let condition = if game.fuel_leak() && game.engine_fault().is_some() {
+        format!("Поезд {:.0}% · Перегрев, течь", game.condition)
+    } else if game.fuel_leak() {
+        format!("Поезд {:.0}% · Течь", game.condition)
+    } else if let Some(fault) = game.engine_fault() {
+        format!("Поезд {:.0}% · {fault}", game.condition)
+    } else if game.cooling_remaining > 0.0 {
+        format!("Охлаждение · {:.0} м", game.cooling_remaining.ceil())
+    } else if game.reserve_water > 0 {
         format!("Поезд {:.0}%  ·  В цистерне {}", game.condition, game.reserve_water)
     } else { format!("Поезд {:.0}%", game.condition) };
-    label(dc, 29, 225, 14, [173,185,173], &condition);
+    label(dc, 29, 225, 14, if game.engine_fault().is_some() || game.fuel_leak() { GOLD } else { [173,185,173] }, &condition);
 
     if let Some(house) = game.next_house() {
         rect(dc, 16, 261, 238, 50, INK);
@@ -1079,6 +1118,9 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         Some(Action::Loot(_)) => "E — обыскать ящик с припасами",
         Some(Action::Salvage(_)) => "Удерживай E, чтобы разобрать обломки вагона",
         Some(Action::ClearTunnel(_)) => "Удерживай E, чтобы расчистить рельсы",
+        Some(Action::FillAtLake) => "E — наполнить фляги у озера",
+        Some(Action::CoolEngine) if game.water > 0 => "E — охладить локомотив за 1 флягу",
+        Some(Action::CoolEngine) => "Для охлаждения нужна фляга воды",
         Some(Action::Trade) if game.metal >= PUMP_PRICE => "E — обменять 3 металлолома на топливо",
         Some(Action::Trade) => "Топливный автомат  ·  Нужно 3 металлолома",
         Some(Action::Mount(_)) => "E — сесть на лошадь",
@@ -1092,6 +1134,8 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
             "Слышен гул впереди · S — притормозить",
         None if game.aboard && game.tunnel_near(game.train, 0.0).is_some() =>
             "Тоннель с погасшими огнями",
+        None if game.aboard && Lake::near(game.origin(), game.train, 24.0).is_some() =>
+            "Озеро слева · E — выйти и набрать воды",
         None if game.aboard && game.fuel <= 0.0 => "Бак пуст.  E — выйти и искать топливо",
         None if game.aboard && game.is_night() && game.speed < 1.0 && !game.zombies.is_empty() =>
             "Ночью стоящий поезд уязвим  ·  W — тронуться",

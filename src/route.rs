@@ -26,6 +26,26 @@ impl Tunnel {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Lake { pub z: f32 }
+
+impl Lake {
+    pub const X: f32 = -22.0;
+    pub const WIDTH: f32 = 13.0;
+    pub const LENGTH: f32 = 12.0;
+
+    pub fn near(origin: i64, z: f32, radius: f32) -> Option<Self> {
+        let first = Tunnel::FIRST + 174;
+        let id = (origin + (z + radius).floor() as i64 - first).div_euclid(Tunnel::SPACING);
+        let center = (first + id * Tunnel::SPACING - origin) as f32;
+        (id >= 0 && (center - z).abs() <= radius).then_some(Self { z: center })
+    }
+
+    pub fn depth(self, x: f32, z: f32) -> f32 {
+        ((x - Self::X) / Self::WIDTH).hypot((z - self.z) / Self::LENGTH)
+    }
+}
+
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Route { Water, Depot }

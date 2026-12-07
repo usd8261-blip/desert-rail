@@ -7,7 +7,8 @@ use std::{
 
 use super::{DAY_LENGTH, Game, HashMap, HashSet, Route, Wagon, Zombie};
 
-const HEADER: &[u8] = b"DESERT-RAIL\x04";
+const HEADER: &[u8] = b"DESERT-RAIL\x05";
+const TUNNEL_HEADER: &[u8] = b"DESERT-RAIL\x04";
 const SPARSE_HEADER: &[u8] = b"DESERT-RAIL\x03";
 const DENSE_HEADER: &[u8] = b"DESERT-RAIL\x02";
 const LEGACY_HEADER: &[u8] = b"DESERT-RAIL\x01";
@@ -241,6 +242,7 @@ impl Game {
         save_fields!(encode, self, &mut bytes);
         self.dense_forks_through.write(&mut bytes);
         self.cleared_tunnels.write(&mut bytes);
+        self.cooling_remaining.write(&mut bytes);
         checksum(&bytes).write(&mut bytes);
         bytes
     }
@@ -275,7 +277,8 @@ impl Game {
         let legacy = body.starts_with(LEGACY_HEADER);
         let dense = body.starts_with(DENSE_HEADER);
         let sparse = body.starts_with(SPARSE_HEADER);
-        let header = if legacy { LEGACY_HEADER } else if dense { DENSE_HEADER } else if sparse { SPARSE_HEADER } else { HEADER };
+        let header = if legacy { LEGACY_HEADER } else if dense { DENSE_HEADER } else if sparse { SPARSE_HEADER }
+            else if body.starts_with(TUNNEL_HEADER) { TUNNEL_HEADER } else { HEADER };
         let mut payload = body.strip_prefix(header).ok_or_else(invalid)?;
         if u32::read(&mut footer)? != checksum(body) { return Err(invalid()); }
         let mut game = Self::with_seed(0);
@@ -288,8 +291,12 @@ impl Game {
         } else {
             i64::read(&mut payload)?
         };
-        if header == HEADER {
+        if header == HEADER || header == TUNNEL_HEADER {
             game.cleared_tunnels = HashSet::read(&mut payload)?;
+        }
+        if header == HEADER {
+            game.cooling_remaining = f32::read(&mut payload)?;
+            if !(0.0..=super::COOLING_RANGE).contains(&game.cooling_remaining) { return Err(invalid()); }
         }
         if !payload.is_empty() || game.dead() || game.aboard && game.mounted.is_some()
             || !(0.0..DAY_LENGTH).contains(&game.day_clock) || !(0.0..112.0).contains(&game.storm_clock)
@@ -348,6 +355,7 @@ mod tests {
         game.cargo_metal = 22;
         game.open_stations.insert(3);
         game.cleared_tunnels.insert(0);
+        game.cooling_remaining = 320.0;
         game.looted.insert(17);
         game.route_choices.insert(4, Route::Depot);
         game.furniture_stock = (2, 1);
@@ -356,6 +364,7 @@ mod tests {
         let encoded = game.encode();
         let recovered = Game::decode(&encoded).unwrap();
         assert_eq!(recovered.cleared_tunnels, game.cleared_tunnels);
+        assert_eq!(recovered.cooling_remaining, 320.0);
         let mut sparse = SPARSE_HEADER.to_vec();
         save_fields!(encode, game, &mut sparse);
         game.dense_forks_through.write(&mut sparse);

@@ -67,6 +67,34 @@ void main() {
         float star = step(0.96, seed) * (1.0 - smoothstep(0.035, 0.15, length(fract(stars) - 0.5)));
         night_sky += vec3(0.46, 0.55, 0.67) * star * smoothstep(0.02, 0.21, altitude);
         color = mix(color, night_sky, night);
+    } else if (sky > 2.5) {
+        vec2 p = world.xz - lake.xy;
+        float time = light_cycle.w;
+        vec2 a = vec2(1.15, 0.48), b = vec2(-0.54, 1.94), c = vec2(3.21, 1.07);
+        float chop = mix(0.75, 1.65, weather.x);
+        vec2 slope = a * cos(dot(p, a) - time * 2.0) * 0.064
+                   + b * cos(dot(p, b) + time * 2.8) * 0.026
+                   + c * cos(dot(p, c) - time * 3.9) * 0.015;
+        vec3 n = normalize(vec3(-slope.x * chop, 1.0, -slope.y * chop));
+        vec3 viewer = normalize(eye.xyz - world);
+        vec3 reflected = reflect(-viewer, n);
+        float fresnel = 0.06 + 0.94 * pow(1.0 - clamp(dot(viewer, n), 0.0, 1.0), 4.5);
+        float radial = length(p / lake.zw);
+        float shallows = smoothstep(0.46, 1.01, radial);
+        float sand_pattern = noise(p * 0.87 + slope * 4.0);
+        vec3 bed = mix(vec3(0.055, 0.23, 0.22), vec3(0.51, 0.43, 0.28), shallows);
+        bed *= (0.89 + 0.20 * sand_pattern) * mix(1.0, 0.27, night);
+        float altitude = clamp(reflected.y, 0.0, 1.0);
+        vec3 day_reflection = mix(haze, vec3(0.26, 0.47, 0.56), pow(altitude, 0.40));
+        vec3 night_reflection = mix(night_haze, vec3(0.05, 0.08, 0.15), altitude);
+        float sparkle = pow(max(dot(reflected, sun), 0.0), 110.0) * sunlight(world, n);
+        float shimmer = pow(max(dot(reflected, sun), 0.0), 24.0);
+        vec3 sky_reflection = mix(day_reflection, night_reflection, night);
+        color = mix(bed, sky_reflection, fresnel * 0.87);
+        color += vec3(1.0, 0.81, 0.51) * (sparkle * 1.02 + shimmer * 0.15) * (1.0 - night);
+        float edge = smoothstep(0.92, 1.01, radial + (sand_pattern - 0.5) * 0.07);
+        color = mix(color, vec3(0.55, 0.47, 0.33) * mix(1.0, 0.26, night), edge * 0.26);
+        color = mix(color, fog_color, 1.0 - exp(-length(world - eye.xyz) * 0.0038));
     } else {
         vec3 n = normalize(normal);
         float distance_to_eye = length(world - eye.xyz);
