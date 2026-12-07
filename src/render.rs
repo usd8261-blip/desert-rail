@@ -2,7 +2,7 @@ use crate::{DeleteObject, FillRect, Handle, Point, Rect, SelectObject, wide};
 use crate::terrain::{self, Dune, DUNE_COLUMNS, DUNE_ROWS};
 use crate::game::{Action, BENCH_X, BENCH_Z, DECK, Game, PUMP_PRICE, House, SiteKind, STEPS, Zombie, DAY_LENGTH, WAGON_LENGTH};
 
-use crate::route::{FORK_LENGTH, Route, Station, Wagon, Furniture};
+use crate::route::{FORK_LENGTH, Route, Station, Tunnel, Wagon, Furniture};
 use crate::ui::{self, Page, Ui};
 
 #[link(name = "gdi32")]
@@ -94,9 +94,16 @@ impl Scene {
         let (sin, cos) = game.yaw.sin_cos();
         let (pitch_sin, pitch_cos) = game.pitch.sin_cos();
         let eye = if game.aboard {
-            let radius = 16.0;
-            [game.train_x() - sin * pitch_cos * radius, 3.0 - pitch_sin * radius,
-                game.train - cos * pitch_cos * radius]
+            let enclosure = game.tunnel_near(game.train, 16.0).map_or(0.0, |tunnel| {
+                ((game.train - tunnel.start + 16.0).min(tunnel.end() + 16.0 - game.train) / 9.0)
+                    .clamp(0.0, 1.0)
+            });
+            let radius = 16.0 - 8.0 * enclosure;
+            let x = game.train_x() - sin * pitch_cos * radius;
+            let y = 3.0 - pitch_sin * radius;
+            let z = game.train - cos * pitch_cos * radius;
+            [x + (x.clamp(-3.85, 3.85) - x) * enclosure,
+                y + (y.clamp(1.0, 4.65) - y) * enclosure, z]
         } else {
             [game.x, game.eye_height(), game.z]
         };
@@ -203,6 +210,68 @@ impl Scene {
 
 }
 
+fn draw_tunnel(scene: &mut Scene, tunnel: Tunnel, blocked: bool) {
+    let w = Tunnel::HALF_WIDTH;
+    let profile = [(-w, -0.5), (-w, 3.75), (-3.82, 5.10), (-2.15, 6.05),
+        (0.0, 6.45), (2.15, 6.05), (3.82, 5.10), (w, 3.75), (w, -0.5)];
+    let outer = |(x, y): (f32, f32)| (x * 1.14, y + 0.62 * f32::from(y > 0.0));
+    let band = |scene: &mut Scene, a: (f32, f32), b: (f32, f32), start, end, color| {
+        scene.face(&[[a.0, a.1, start], [b.0, b.1, start],
+            [b.0, b.1, end], [a.0, a.1, end]], color);
+    };
+    for (index, edge) in profile.windows(2).enumerate() {
+        let [a, b] = [edge[0], edge[1]];
+        let [c, d] = [outer(a), outer(b)];
+        band(scene, c, d, tunnel.start, tunnel.end(), [116, 95, 78]);
+        for z in [tunnel.start, tunnel.end()] {
+            scene.face(&[[a.0, a.1, z], [b.0, b.1, z], [d.0, d.1, z], [c.0, c.1, z]], [130, 112, 93]);
+        }
+        for section in 0..13 {
+            let z = tunnel.start + section as f32 * 12.0;
+            let tone = ((section * 13 + index * 7) % 18) as u8;
+            band(scene, a, b, z, z + 12.0, [100 + tone, 98 + tone, 91 + tone]);
+            let inset = |(x, y): (f32, f32)| (x * 0.955, y - 0.18);
+            let [ia, ib] = [inset(a), inset(b)];
+            band(scene, ia, ib, z, z + 0.36, [135, 127, 114]);
+            for rib_z in [z, z + 0.36] {
+                scene.face(&[[a.0, a.1, rib_z], [b.0, b.1, rib_z],
+                    [ib.0, ib.1, rib_z], [ia.0, ia.1, rib_z]], [108, 99, 87]);
+            }
+        }
+    }
+    for index in 0..6 {
+        let z = tunnel.start + 13.0 + index as f32 * 24.0;
+        scene.block([-3.95, 3.24, z], [0.18, 0.80, 0.17], [54, 45, 37]);
+        scene.block([-3.92, 3.15, z], [0.39, 0.18, 0.65], [77, 65, 50]);
+        scene.block([-3.92, 3.06, z], [0.24, 0.06, 0.42], [46, 48, 47]);
+    }
+    for z in [tunnel.start - 0.16, tunnel.end() + 0.16] {
+        scene.block([0.0, 6.16, z], [2.28, 0.52, 0.22], [83, 67, 48]);
+        for index in -3..=3 {
+            scene.block([index as f32 * 0.28, 6.23, z], [0.13, 0.30, 0.245],
+                if index % 2 == 0 { [211, 157, 71] } else { [53, 49, 42] });
+        }
+    }
+    if blocked {
+        let z = tunnel.blockage();
+        for (x, dz, w, h, color) in [
+            (-1.1, 0.0, 1.30, 0.86, [139, 125, 103]), (0.2, 0.25, 1.65, 1.35, [153, 135, 108]),
+            (1.25, -0.15, 0.90, 0.61, [118, 106, 90]), (-0.55, 0.68, 0.82, 1.07, [99, 93, 82]),
+        ] {
+            scene.face(&[[x-w*0.5, 0.0, z+dz-0.8], [x+w*0.5, 0.0, z+dz-0.6],
+                [x+w*0.21, h, z+dz], [x-w*0.34, h*0.7, z+dz-0.2]], color);
+            scene.face(&[[x+w*0.5, 0.0, z+dz-0.6], [x+w*0.48, 0.0, z+dz+0.38],
+                [x+w*0.21, h, z+dz]], color.map(|value| value - 17));
+            scene.face(&[[x-w*0.5, 0.0, z+dz-0.8], [x-w*0.34, h*0.7, z+dz-0.2],
+                [x+w*0.21, h, z+dz], [x-w*0.14, 0.0, z+dz+0.76]], color.map(|value| value + 11));
+            scene.face(&[[x-w*0.14, 0.0, z+dz+0.76], [x+w*0.21, h, z+dz],
+                [x+w*0.48, 0.0, z+dz+0.38]], color);
+        }
+        scene.on_track(0.0, z, 0.33, |scene| scene.block([0.0, 0.30, -0.35], [3.15, 0.25, 0.29], [95, 66, 45]));
+        scene.on_track(0.0, z, -0.29, |scene| scene.block([-0.16, 0.72, 0.44], [2.53, 0.23, 0.22], [107, 75, 52]));
+    }
+}
+
 pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
     let at = scene.eye[2];
     let section = (at / 4.0).floor() as i32;
@@ -234,10 +303,13 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
     for station in game.stations_near(at, 260.0) {
         draw_station(scene, station, game.station_open(station), game.station_has_cache(station));
     }
+    if let Some(tunnel) = game.tunnel_near(at, 266.0) {
+        draw_tunnel(scene, tunnel, game.tunnel_blocked(tunnel));
+    }
 
     for i in (section / 5 - 8)..(section / 5 + 15) {
         for side in [-1.0, 1.0] {
-            let dune = Dune::new(game.origin(), i, side);
+            let dune = Dune::new(game.origin(), game.dense_forks_through, i, side);
             let (x, z) = (dune.x, dune.z);
             if (z - at).abs() > 200.0 { continue; }
             for row in 0..DUNE_ROWS {
@@ -251,8 +323,17 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
                     scene.face(&[b, c, d], sand);
                 }
             }
-            scene.block([x * 0.28, 0.0, z], [0.8, 0.44, 0.66], [137, 95, 70]);
-            scene.flat(x * 0.28, 0.015, z + 2.0, 2.5, 0.7, [181, 124, 80]);
+            let rock_x = x * 0.28;
+            let fork = crate::route::Fork::from_position(game.origin(), z);
+            if [Route::Water, Route::Depot].into_iter()
+                .all(|route| {
+                    let rail = if fork.enabled(game.dense_forks_through) { fork.track_x(z, route) } else { 0.0 };
+                    (rock_x - rail).abs() > 3.2
+                })
+            {
+                scene.block([rock_x, 0.0, z], [0.8, 0.44, 0.66], [137, 95, 70]);
+                scene.flat(rock_x, 0.015, z + 2.0, 2.5, 0.7, [181, 124, 80]);
+            }
         }
     }
     for house in game.houses_near(at, 270.0) {
@@ -373,7 +454,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
             if !game.has_loot(house) { [112,100,84] } else { GOLD });
     }
     for horse in game.horses_near(at, 95.0) {
-        draw_horse(scene, horse.x, terrain::height(game.origin(), horse.x, horse.z), horse.z,
+        draw_horse(scene, horse.x, terrain::height(game.origin(), game.dense_forks_through, horse.x, horse.z), horse.z,
             (horse.id as f64 * 0.73).rem_euclid(std::f64::consts::TAU) as f32, 0.0);
     }
     if game.mounted.is_some() {
@@ -800,48 +881,23 @@ impl<'a> Model<'a> {
 
 fn draw_zombie(scene: &mut Scene, zombie: &Zombie) {
     let mut model = Model::new(scene, [zombie.x,zombie.y,zombie.z], zombie.yaw, 0.0);
-    let (coat, trousers, skin) = match zombie.appearance {
-        0 => ([98,113,102], [57,70,75], [131,155,128]),
-        1 => ([127,83,60], [68,74,71], [151,148,114]),
-        _ => ([130,122,93], [68,60,55], [116,142,121]),
-    };
-    let step = zombie.stride.sin();
-    let bob = step.abs() * 0.045;
-    let lean = 0.10 + step * 0.025;
-    let height = 1.57 + bob;
-
-    model.limb([0.0,0.82+bob,-0.05], [0.0,height,lean], [0.24,0.15], [0.29,0.18], coat);
-    model.limb([0.0,height,lean], [0.0,height+0.13,lean+0.07], [0.13,0.12], [0.09,0.09], skin);
-    model.limb([0.0,height+0.10,lean+0.12], [step*0.055,height+0.45,lean+0.09], [0.11,0.12], [0.16,0.153], skin);
-    model.limb([step*0.055,height+0.41,lean+0.08], [step*0.055,height+0.50,lean+0.07],
-        [0.16,0.155], [0.105,0.102], [55,66,54]);
-    model.part([step*0.045,height+0.18,lean+0.255], [0.12,0.035,0.025], [62,72,61]);
+    let coat = [98,91,67];
+    let cloth = [57,69,66];
+    let skin = [120,151,108];
+    let step = zombie.stride.sin() * 0.20;
     for side in [-1.0, 1.0] {
-        let phase = step * side;
-        let hip = [side*0.13,0.91+bob,-0.05];
-        let knee = [side*0.145,0.49+bob,0.10+phase*0.15];
-        let ankle = [side*0.16,0.09+phase.max(0.0)*0.075,phase*0.29-0.04];
-        model.limb(ankle, knee, [0.071,0.072], [0.103,0.095], trousers);
-        model.limb(knee, hip, [0.100,0.095], [0.133,0.118], trousers);
-        model.limb([ankle[0],ankle[1]+0.01,ankle[2]-0.06], [ankle[0],ankle[1]-0.024,ankle[2]+0.19],
-            [0.085,0.085], [0.083,0.052], [66,55,47]);
-
-        let shoulder = [side*0.24,height-0.06,lean];
-        let elbow = [side*0.36,1.20+bob+phase*0.09,0.23+side*0.072-phase*0.13];
-        let hand = [side*0.29,1.12+bob+phase*0.16,0.53+side*0.089-phase*0.18];
-        model.limb(elbow, shoulder, [0.081,0.077], [0.119,0.110], coat);
-        model.limb(elbow, hand, [0.074,0.072], [0.048,0.047], skin);
-        model.limb(hand, [hand[0]+side*0.014,hand[1]-0.07,hand[2]+0.062],
-            [0.062,0.047], [0.037,0.034], skin);
-        let eye = step*0.047 + side*0.070;
-        model.part([eye,height+0.294,lean+0.231], [0.078,0.044,0.041], [54,67,61]);
-        model.scene.emissive = true;
-        model.part([eye,height+0.307,lean+0.251], [0.039,0.016,0.013], [244,177,76]);
-        model.scene.emissive = false;
-        model.part([side*0.081,0.92+bob,0.098], [0.092,0.36,0.029], mix(coat, [58,72,61], 0.35));
+        let swing = step * side;
+        model.part([side*0.15,0.10,swing], [0.23,0.78,0.24], cloth);
+        model.part([side*0.15,0.0,swing+0.07], [0.25,0.15,0.32], [66,55,47]);
+        model.part([side*0.40,1.08,-swing], [0.17,0.45,0.24], coat);
+        model.part([side*0.41,1.10,0.23-swing], [0.15,0.17,0.44], skin);
+        model.part([side*0.11,1.86,0.226], [0.070,0.052,0.025], [244,177,76]);
     }
-    model.part([0.0,0.91+bob,0.112], [0.33,0.079,0.048], [73,62,47]);
-    model.part([0.11,height-0.25,lean+0.138], [0.15,0.11,0.034], mix(coat, [54,65,58], 0.3));
+    model.part([0.0,0.80,0.0], [0.65,0.71,0.39], coat);
+    model.part([0.0,0.81,0.006], [0.68,0.09,0.42], [64,53,43]);
+    model.part([0.0,1.49,0.02], [0.19,0.16,0.21], skin);
+    model.part([0.0,1.61,0.035], [0.44,0.43,0.37], skin);
+    model.part([0.0,2.0,0.006], [0.46,0.09,0.35], [60,69,52]);
 }
 
 fn draw_weapon(scene: &mut Scene, game: &Game) {
@@ -1022,6 +1078,7 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         Some(Action::Loot(site)) if site.kind() == SiteKind::WaterTower => "E — наполнить фляги",
         Some(Action::Loot(_)) => "E — обыскать ящик с припасами",
         Some(Action::Salvage(_)) => "Удерживай E, чтобы разобрать обломки вагона",
+        Some(Action::ClearTunnel(_)) => "Удерживай E, чтобы расчистить рельсы",
         Some(Action::Trade) if game.metal >= PUMP_PRICE => "E — обменять 3 металлолома на топливо",
         Some(Action::Trade) => "Топливный автомат  ·  Нужно 3 металлолома",
         Some(Action::Mount(_)) => "E — сесть на лошадь",
@@ -1029,6 +1086,12 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         None if !game.aboard && game.near_ladder() => "Войди через заднюю дверь кабины",
         None if !game.aboard && game.mounted.is_none() && game.near_train() && game.y < DECK =>
             "Ступени в кабину находятся позади локомотива",
+        None if game.aboard && game.tunnel_stop_distance().is_some_and(|distance| distance < 0.05) =>
+            "Завал впереди · E — выйти из поезда",
+        None if game.aboard && game.tunnel_warning_interval().is_some() =>
+            "Слышен гул впереди · S — притормозить",
+        None if game.aboard && game.tunnel_near(game.train, 0.0).is_some() =>
+            "Тоннель с погасшими огнями",
         None if game.aboard && game.fuel <= 0.0 => "Бак пуст.  E — выйти и искать топливо",
         None if game.aboard && game.is_night() && game.speed < 1.0 && !game.zombies.is_empty() =>
             "Ночью стоящий поезд уязвим  ·  W — тронуться",

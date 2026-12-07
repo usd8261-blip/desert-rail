@@ -72,10 +72,12 @@ unsafe extern "system" {
     fn PlaySoundW(sound: *const u16, module: Handle, flags: u32) -> i32;
 }
 
-fn radio_chime() {
+fn play_signal(tunnel_warning: bool) {
     // PlaySound keeps the memory address for asynchronous playback.
-    static SOUND: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    let wave = SOUND.get_or_init(|| {
+    static RADIO: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    static TUNNEL: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let sound = if tunnel_warning { &TUNNEL } else { &RADIO };
+    let wave = sound.get_or_init(|| {
         const RATE: u32 = 16000;
         const SAMPLES: u32 = RATE / 5;
         let mut bytes = b"RIFF".to_vec();
@@ -94,8 +96,13 @@ fn radio_chime() {
         for i in 0..SAMPLES {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
             let time = i as f32 / RATE as f32;
-            let burst = (620.0 * std::f32::consts::TAU * time).sin() * if time < 0.07 { 12.0 } else { 3.0 };
-            let noise = ((state >> 24) as f32 - 128.0) * 0.20;
+            let burst = if tunnel_warning {
+                (146.0 * std::f32::consts::TAU * time).sin() * 30.0
+                    + (218.0 * std::f32::consts::TAU * time).sin() * 16.0
+            } else {
+                (620.0 * std::f32::consts::TAU * time).sin() * if time < 0.07 { 12.0 } else { 3.0 }
+            };
+            let noise = ((state >> 24) as f32 - 128.0) * if tunnel_warning { 0.09 } else { 0.20 };
             let envelope = (time * 150.0).min(1.0) * ((0.2 - time) * 13.0).clamp(0.0, 1.0);
             bytes.push((128.0 + envelope * (noise + burst)) as u8);
         }
@@ -208,6 +215,7 @@ fn main() {
         let mut previous_keys = [false; 11];
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
+        let mut tunnel_signal = 0.0_f32;
         let mut mouse = MouseLook::default();
         let mut msg: Message = zeroed();
         'running: loop {
@@ -270,7 +278,16 @@ fn main() {
                 game.work(dt, keys[2]);
                 if !keys[1] { suppress_fire = false; }
                 if keys[1] && !suppress_fire { game.fire(); }
-                if game.radio_time > previous_radio_time { radio_chime(); }
+                if game.radio_time > previous_radio_time { play_signal(false); }
+                if let Some(interval) = game.tunnel_warning_interval() {
+                    tunnel_signal = (tunnel_signal - dt).min(interval);
+                    if tunnel_signal <= 0.0 {
+                        tunnel_signal = interval;
+                        play_signal(true);
+                    }
+                } else {
+                    tunnel_signal = 0.0;
+                }
                 autosave_elapsed += dt;
                 if game.dead() {
                     ui.open(Page::Title, &game);

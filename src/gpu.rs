@@ -275,6 +275,7 @@ struct Frame {
     train: [f32; 4],
     spotlight: [f32; 4],
     station_light: [f32; 4],
+    tunnel: [f32; 4],
     weather: [f32; 4],
     light_cycle: [f32; 4],
     texture_origin: [f32; 4],
@@ -291,11 +292,13 @@ impl Frame {
         let spotlight = game.spotlight().map_or([0.0; 4], |(x,z)| [x,z,1.0,0.0]);
         let station_light = game.stations_near(z, 115.0).find(|&station| game.station_open(station))
             .map_or([0.0; 4], |station| [station.x,station.z,1.0,0.0]);
+        let tunnel = game.tunnel_near(z, 266.0).map_or([0.0; 4],
+            |tunnel| [tunnel.start, tunnel.end(), crate::route::Tunnel::HALF_WIDTH, 1.0]);
         Self {
             eye: [x,y,z,0.0], angles: scene.angles,
             viewport: [config.width as f32 * 0.5, config.height as f32 * 0.5, scene.focal, config.format.is_srgb() as u8 as f32],
             train: [game.train_x(), game.train, game.track_yaw(game.train), 0.0],
-            spotlight, station_light, houses,
+            spotlight, station_light, tunnel, houses,
             weather: [game.storm(), game.storm_clock, 0.0, 0.0],
             light_cycle: [game.darkness(), game.shot_flash * 11.1, (!game.aboard) as u8 as f32, 0.0],
             texture_origin: [game.origin().rem_euclid(65_536) as f32, 0.0, 0.0, 0.0],
@@ -524,13 +527,27 @@ impl Renderer {
         let title = self.sample(&game, &menu, &[((w as i32/13).clamp(20,98) as u32 + 12,h/2)])?[0];
         menu.open(Page::Craft, &game);
         let craft = self.sample(&game, &menu, &[((w-740.min(w-40))/2 + 12,h/2)])?[0];
+        let mut tunnel_game = Game::new();
+        let tunnel = tunnel_game.tunnel_near(800.0, 0.0).ok_or("Missing test tunnel")?;
+        tunnel_game.aboard = false;
+        tunnel_game.z = tunnel.blockage() - 28.0;
+        tunnel_game.train = tunnel_game.z - 10.0;
+        tunnel_game.yaw = 0.0;
+        tunnel_game.pitch = 0.0;
+        tunnel_game.wagons = vec![crate::route::Wagon::Spotlight];
+        let tunnel_points = [(w/2-w/160, h*51/100), (w/2, h*52/100), (w/2+w/160, h*52/100)];
+        let dark_tunnel = self.sample(&tunnel_game, &playing, &tunnel_points)?;
+        tunnel_game.spotlight_on = true;
+        let lit_tunnel = self.sample(&tunnel_game, &playing, &tunnel_points)?;
+        let brightness = |samples: &[[u8; 3]]| samples.iter().flatten().map(|&channel| u32::from(channel)).sum::<u32>();
         let close = |a: [u8; 3], b: [u8; 3]| a.into_iter().zip(b).all(|(a,b)| a.abs_diff(b) <= 2);
         if day[0][1] > 80 && day[1][0] > day[1][2] && night[0][0] + 30 < day[0][0]
             && turned != straight && storm != clear && close(aim, [255,242,211]) && close(title, [23,33,37]) && close(craft, [23,33,37])
+            && brightness(&lit_tunnel) > brightness(&dark_tunnel) + 180
         {
-            Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, crosshair, title and crafting", self.adapter))
+            Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, crosshair, title, crafting and tunnel spotlight", self.adapter))
         } else {
-            Err(format!("Unexpected Vulkan frame: day {day:?}, night {night:?}, aim {aim:?}, title {title:?}, craft {craft:?}"))
+            Err(format!("Unexpected Vulkan frame: day {day:?}, night {night:?}, aim {aim:?}, title {title:?}, craft {craft:?}, dark tunnel {dark_tunnel:?}, lit tunnel {lit_tunnel:?}"))
         }
     }
 }

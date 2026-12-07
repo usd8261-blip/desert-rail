@@ -8,13 +8,23 @@ pub struct Dune {
 }
 
 impl Dune {
-    pub fn new(origin: i64, segment: i32, side: f32) -> Self {
+    pub fn new(origin: i64, dense_through: i64, segment: i32, side: f32) -> Self {
         let seed = (origin / 20 + i64::from(segment)).rem_euclid(65_536) as f32;
         let z = segment as f32 * 20.0 + (seed * 1.74 + side).sin() * 8.0;
-        let station = crate::route::Fork::from_position(origin, z).station();
-        let setback = if side > 0.0 { (1.0 - (z - station.z).abs() / 44.0).max(0.0) * 17.0 } else { 0.0 };
+        use crate::route::{Fork, Route};
+        let fork = Fork::from_position(origin, z);
+        let route = if side < 0.0 { Route::Water } else { Route::Depot };
+        let station = fork.station();
+        // Keep the entire footprint of each dune outside the branch and its trackside buildings.
+        let rail_clearance = [z-18.0, z, z+18.0].into_iter()
+            .map(|at| {
+                let fork = Fork::from_position(origin, at);
+                if fork.enabled(dense_through) { fork.track_x(at, route).abs() } else { 0.0 }
+            })
+            .fold(0.0, f32::max);
+        let setback = if side > 0.0 && fork.enabled(dense_through) { (1.0 - (z - station.z).abs() / 44.0).max(0.0) * 17.0 } else { 0.0 };
         Self {
-            x: side * (44.0 + (seed * 3.78).cos() * 12.0 + setback),
+            x: side * (44.0 + (seed * 3.78).cos() * 12.0 + setback + rail_clearance),
             z,
             peak: 5.3 + (seed * 2.56 + side).sin() * 3.7,
         }
@@ -50,9 +60,9 @@ impl Dune {
     }
 }
 
-pub fn height(origin: i64, x: f32, z: f32) -> f32 {
+pub fn height(origin: i64, dense_through: i64, x: f32, z: f32) -> f32 {
     if x.abs() <= 14.0 { return 0.0; }
     let segment = (z / 20.0).floor() as i32;
-    (segment - 1..=segment + 2).map(|i| Dune::new(origin, i, x.signum()).height(x, z))
+    (segment - 1..=segment + 2).map(|i| Dune::new(origin, dense_through, i, x.signum()).height(x, z))
         .fold(0.0, f32::max)
 }

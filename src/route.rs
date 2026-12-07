@@ -1,7 +1,31 @@
-pub const FORK_LENGTH: f32 = 252.0;
+pub const FORK_LENGTH: f32 = 520.0;
 const FIRST_FORK: i64 = 225;
 const FORK_SPACING: i64 = 760;
-const CONVERGENCE: f32 = 51.0;
+const JUNCTION_INTERVAL: i64 = 3;
+
+#[derive(Clone, Copy)]
+pub struct Tunnel { pub id: i64, pub start: f32 }
+
+impl Tunnel {
+    const FIRST: i64 = FIRST_FORK + 568;
+    const SPACING: i64 = FORK_SPACING * JUNCTION_INTERVAL;
+    pub const LENGTH: f32 = 156.0;
+    pub const HALF_WIDTH: f32 = 4.65;
+
+    pub fn near(origin: i64, z: f32, radius: f32) -> Option<Self> {
+        let id = (origin + (z + radius).floor() as i64 - Self::FIRST).div_euclid(Self::SPACING);
+        let start = (Self::FIRST + id * Self::SPACING - origin) as f32;
+        (id >= 0 && start + Self::LENGTH >= z - radius).then_some(Self { id, start })
+    }
+
+    pub fn end(self) -> f32 { self.start + Self::LENGTH }
+    pub fn blockage(self) -> f32 { self.start + 96.0 }
+
+    pub fn contains(self, x: f32, z: f32) -> bool {
+        (self.start..self.end()).contains(&z) && x.abs() < Self::HALF_WIDTH
+    }
+}
+
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Route { Water, Depot }
@@ -16,6 +40,9 @@ impl Route {
 pub struct Fork { pub id: i64, pub start: f32 }
 
 impl Fork {
+    pub fn enabled(self, dense_through: i64) -> bool {
+        self.id <= dense_through || self.id % JUNCTION_INTERVAL == 0
+    }
     pub fn from_position(origin: i64, z: f32) -> Self {
         let id = (origin + z.floor() as i64 - FIRST_FORK).div_euclid(FORK_SPACING).max(0);
         Self::new(origin, id)
@@ -26,13 +53,22 @@ impl Fork {
     }
 
     pub fn track_x(self, z: f32, route: Route) -> f32 {
-        let t = ((z - self.start).min(self.start + FORK_LENGTH - z) / CONVERGENCE).clamp(0.0, 1.0);
-        let offset = match route { Route::Water => -8.0, Route::Depot => 12.0 };
-        offset * t * t * (3.0 - 2.0 * t)
+        let distance = z - self.start;
+        let ease = |start: f32, end: f32| {
+            let t = ((distance - start) / (end - start)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        match route {
+            Route::Water => -(31.0 * ease(0.0, 95.0) + 17.0 * ease(32.0, 225.0))
+                * (1.0 - ease(260.0, FORK_LENGTH)),
+            Route::Depot => (43.0 * ease(0.0, 114.0) + 23.0 * ease(52.0, 242.0))
+                * (1.0 - ease(312.0, FORK_LENGTH)),
+        }
     }
 
     pub fn station(self) -> Station {
-        Station { id: self.id, x: 23.5, z: self.start + 179.0 }
+        let z = self.start + 179.0;
+        Station { id: self.id, x: self.track_x(z, Route::Depot) + 11.5, z }
     }
 }
 

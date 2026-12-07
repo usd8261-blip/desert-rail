@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, HashSet}, f32::consts::TAU};
 
-use crate::route::{FORK_LENGTH, Fork, Furniture, Route, Station, Wagon};
+use crate::route::{FORK_LENGTH, Fork, Furniture, Route, Station, Tunnel, Wagon};
 
 #[path = "save.rs"]
 pub mod save;
@@ -31,16 +31,12 @@ pub struct Zombie {
     pub y: f32,
     pub yaw: f32,
     pub stride: f32,
-    pub appearance: u8,
     attack: f32,
 }
 
 impl Zombie {
-    fn appearance_at(x: f32, z: f32) -> u8 {
-        (mix_seed(u64::from(x.to_bits()) << 32 | u64::from(z.to_bits())) % 3) as u8
-    }
     fn new(x: f32, z: f32, y: f32) -> Self {
-        Self { x, z, y, yaw: 0.0, stride: 0.0, attack: 0.25, appearance: Self::appearance_at(x, z) }
+        Self { x, z, y, yaw: 0.0, stride: 0.0, attack: 0.25 }
     }
 }
 
@@ -57,6 +53,7 @@ pub enum Action {
     Mount(Horse),
     Loot(House),
     Salvage(House),
+    ClearTunnel(Tunnel),
     Trade,
     Drive,
     Craft,
@@ -66,6 +63,9 @@ pub enum Action {
     PlaceFurniture(u32),
     FindFurniture(House, Furniture),
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkSite { Wreck(i64), Tunnel(i64) }
 
 #[derive(Clone, Copy)]
 pub struct House {
@@ -146,7 +146,7 @@ pub struct Game {
     pub hit_flash: f32,
     pub hurt_flash: f32,
     pub salvage_progress: f32,
-    salvage_site: Option<i64>,
+    salvage_site: Option<WorkSite>,
     origin: i64,
     pub train: f32,
     pub speed: f32,
@@ -170,6 +170,8 @@ pub struct Game {
     furniture_taken: HashMap<i64, u8>,
     pub spotlight_on: bool,
     route_choices: HashMap<i64, Route>,
+    pub(crate) dense_forks_through: i64,
+    pub(crate) cleared_tunnels: HashSet<i64>,
     open_stations: HashSet<i64>,
     looted_stations: HashSet<i64>,
     pub radio: String,
@@ -209,7 +211,7 @@ impl Game {
             wood: 0, metal: 0, food: 1, water: 1, hunger: 100.0, thirst: 100.0,
             health: 100.0, wagons: Vec::new(), recipe: Wagon::Flatbed, condition: 100.0,
             reserve_water: 0, cargo_wood: 0, cargo_metal: 0,
-            furniture_stock: (0, 0), furniture_on_wagons: HashMap::new(), furniture_taken: HashMap::new(), spotlight_on: false, route_choices: HashMap::new(), open_stations: HashSet::new(),
+            furniture_stock: (0, 0), furniture_on_wagons: HashMap::new(), furniture_taken: HashMap::new(), spotlight_on: false, route_choices: HashMap::new(), dense_forks_through: -1, open_stations: HashSet::new(), cleared_tunnels: HashSet::new(),
             looted_stations: HashSet::new(), radio: String::new(), radio_time: 0.0, last_radio_fork: None,
             storm_warning_given: false, mounted: None, horse_stride: 0.0, hoof_phase: 0.0, parked_horses: HashMap::new(),
             y: 0.0, vertical_speed: 0.0, grounded: true,
@@ -228,7 +230,7 @@ impl Game {
         let first = Fork::from_position(self.origin, z - radius).id;
         let last = Fork::from_position(self.origin, z + radius).id;
         (first..=last).map(|id| Fork::new(self.origin, id))
-            .filter(move |fork| fork.start <= z + radius && fork.start + FORK_LENGTH >= z - radius)
+            .filter(move |fork| fork.enabled(self.dense_forks_through) && fork.start <= z + radius && fork.start + FORK_LENGTH >= z - radius)
     }
 
     pub fn approach(&self) -> Option<(Fork, f32)> {
@@ -251,7 +253,7 @@ impl Game {
 
     pub fn track_x(&self, z: f32) -> f32 {
         let fork = Fork::from_position(self.origin, z);
-        fork.track_x(z, self.chosen_route(fork))
+        if fork.enabled(self.dense_forks_through) { fork.track_x(z, self.chosen_route(fork)) } else { 0.0 }
     }
 
     pub fn track_yaw(&self, z: f32) -> f32 {
@@ -365,6 +367,26 @@ impl Game {
         self.spotlight_on.then_some((self.track_x(z), z))
     }
 
+    pub fn tunnel_near(&self, z: f32, radius: f32) -> Option<Tunnel> {
+        Tunnel::near(self.origin, z, radius)
+    }
+
+    pub fn tunnel_blocked(&self, tunnel: Tunnel) -> bool {
+        !self.cleared_tunnels.contains(&tunnel.id)
+    }
+
+    pub fn tunnel_stop_distance(&self) -> Option<f32> {
+        let tunnel = self.tunnel_near(self.train, 0.0)?;
+        let distance = tunnel.blockage() - 5.65 - self.train;
+        (distance >= 0.0 && self.tunnel_blocked(tunnel)).then_some(distance)
+    }
+
+    pub fn tunnel_warning_interval(&self) -> Option<f32> {
+        let distance = self.tunnel_stop_distance()?;
+        (self.aboard && self.spotlight().is_none() && distance > 0.0 && distance < 30.0)
+            .then_some(0.31 + distance * 0.034)
+    }
+
     fn receive(&mut self, text: impl Into<String>) {
         self.radio = text.into();
         self.radio_time = 8.0;
@@ -413,9 +435,12 @@ impl Game {
         let jitter = if id == 0 { 0 } else { (hash % 29) as i64 - 14 };
         let z = (FIRST_HOUSE + id * SPACING + jitter - self.origin) as f32;
         let fork = Fork::from_position(self.origin, z);
-        let side = if id % 2 == 0 { 1.0 } else { -1.0 };
-        let bias = fork.track_x(z, if side < 0.0 { Route::Water } else { Route::Depot }).abs();
-        House { id, x: side * (14.0 + bias), z }
+        let branch = fork.enabled(self.dense_forks_through) && (fork.start..fork.start + FORK_LENGTH).contains(&z);
+        let route = if branch && id % 2 == 0 { self.chosen_route(fork) }
+            else if id % 2 == 0 { Route::Depot } else { Route::Water };
+        let side = if route == Route::Water { -1.0 } else { 1.0 };
+        let rail = if branch { fork.track_x(z, route) } else { 0.0 };
+        House { id, x: rail + side * 14.0, z }
     }
 
     pub fn houses_near(&self, center: f32, radius: f32) -> impl Iterator<Item = House> + '_ {
@@ -531,7 +556,7 @@ impl Game {
             let roll = mix_seed(self.loot_seed.wrapping_add(self.zombie_serial));
             let side = if self.zombie_serial % 2 == 0 { 1.0 } else { -1.0 };
             self.zombie_serial = self.zombie_serial.wrapping_add(1);
-            let x = (target_x + side * (8.0 + (roll % 9) as f32)).clamp(-72.0, 72.0);
+            let x = (target_x + side * (8.0 + (roll % 9) as f32)).clamp(-147.0, 147.0);
             let z = target_z + 9.0 + ((roll >> 8) % 18) as f32 + spawn_ahead;
             if !self.wall(x, z) && self.surface(x, z) < 1.3 {
                 zombies.push(Zombie::new(x, z, self.surface(x, z)));
@@ -585,6 +610,7 @@ impl Game {
 
     pub fn sheltered(&self) -> bool {
         self.aboard
+            || self.tunnel_near(self.z, 0.0).is_some_and(|tunnel| tunnel.contains(self.x, self.z))
             || (self.y >= DECK - 0.05 && self.in_cabin(1.12))
             || (self.y >= DECK - 0.06 && self.wagon_centers(self.z, 4.0).any(|(center, wagon, _)| {
                 let (x, z) = self.carriage_local(self.x, self.z, center);
@@ -597,18 +623,27 @@ impl Game {
     }
 
     pub fn work(&mut self, dt: f32, held: bool) {
-        if let Some(Action::Salvage(site)) = self.action().filter(|_| held) {
-            if self.salvage_site != Some(site.id) {
-                self.salvage_site = Some(site.id);
-                self.salvage_progress = 0.0;
+        let action = if held { self.action() } else { None };
+        let site = match action {
+            Some(Action::Salvage(house)) => Some(WorkSite::Wreck(house.id)),
+            Some(Action::ClearTunnel(tunnel)) => Some(WorkSite::Tunnel(tunnel.id)),
+            _ => None,
+        };
+        if self.salvage_site != site || site.is_none() {
+            self.salvage_progress = 0.0;
+            self.salvage_site = site;
+        }
+        if site.is_none() { return; }
+        self.salvage_progress += dt / 2.4;
+        if self.salvage_progress >= 1.0 {
+            match action {
+                Some(Action::Salvage(house)) => self.collect(house),
+                Some(Action::ClearTunnel(tunnel)) => {
+                    self.cleared_tunnels.insert(tunnel.id);
+                    self.message("Завал разобран. Путь свободен.");
+                }
+                _ => {}
             }
-            self.salvage_progress += dt / 2.4;
-            if self.salvage_progress >= 1.0 {
-                self.collect(site);
-                self.salvage_progress = 0.0;
-                self.salvage_site = None;
-            }
-        } else {
             self.salvage_progress = 0.0;
             self.salvage_site = None;
         }
@@ -664,7 +699,7 @@ impl Game {
         if self.aboard {
             if forward > 0.0 && self.fuel > 0.0 {
                 let fork = Fork::from_position(self.origin, self.train);
-                let depot_track = self.chosen_route(fork) == Route::Depot
+                let depot_track = fork.enabled(self.dense_forks_through) && self.chosen_route(fork) == Route::Depot
                     && (fork.start..fork.start + FORK_LENGTH).contains(&self.train);
                 let limit: f32 = if depot_track { 17.0 } else { 24.0 };
                 let limit = limit.min(9.0 + self.condition * 0.30);
@@ -673,8 +708,17 @@ impl Game {
                 let deceleration = if forward < 0.0 { 38.0 } else { 6.0 };
                 self.speed = (self.speed - deceleration * dt).max(0.0);
             }
-            self.fuel = (self.fuel - self.speed * dt * 0.115).max(0.0);
-            let distance = self.speed * dt;
+            let mut distance = self.speed * dt;
+            if let Some(remaining) = self.tunnel_stop_distance().filter(|&remaining| remaining <= distance) {
+                distance = remaining;
+                if remaining > 0.0 {
+                    let damage = (self.speed - 9.0).max(0.0) * 1.4;
+                    self.condition = (self.condition - damage).max(0.0);
+                    self.message(if damage > 0.0 { "Удар о завал! Локомотив повреждён." } else { "Поезд остановился перед завалом." });
+                }
+                self.speed = 0.0;
+            }
+            self.fuel = (self.fuel - distance * 0.115).max(0.0);
             self.condition = (self.condition - distance * 0.012).max(0.0);
             self.train += distance;
         } else {
@@ -728,7 +772,7 @@ impl Game {
                 }
             }
         }
-        crate::terrain::height(self.origin, x, z)
+        crate::terrain::height(self.origin, self.dense_forks_through, x, z)
     }
 
     fn window(&self, x: f32, y: f32, z: f32) -> bool {
@@ -760,7 +804,10 @@ impl Game {
                         && !(x >= 0.0 && z.abs() < 0.62)),
             }
         });
-        cabin || bench || equipment || self.stations_near(z, 5.8).any(|station| station.wall(x, z, self.station_open(station)))
+        cabin || bench || equipment || self.tunnel_near(z, 0.0).is_some_and(|tunnel| {
+            (Tunnel::HALF_WIDTH..Tunnel::HALF_WIDTH + 0.65).contains(&x.abs())
+                || self.tunnel_blocked(tunnel) && x.abs() < 1.75 && (z - tunnel.blockage()).abs() < 1.05
+        }) || self.stations_near(z, 5.8).any(|station| station.wall(x, z, self.station_open(station)))
             || self.houses_near(z, 3.65).any(|house| {
             let (dx, dz) = (x - house.x, (z - house.z).abs());
             match house.kind() {
@@ -781,7 +828,7 @@ impl Game {
         let stride = if self.sheltered() { stride } else { stride * (1.0 - self.storm() * 0.25) };
         let scale = stride * dt / forward.hypot(strafe).max(1.0);
         let (sin, cos) = self.yaw.sin_cos();
-        let x = (self.x + (forward * sin + strafe * cos) * scale).clamp(-75.0, 75.0);
+        let x = (self.x + (forward * sin + strafe * cos) * scale).clamp(-150.0, 150.0);
         let z = (self.z + (forward * cos - strafe * sin) * scale).max((-self.origin - 40) as f32);
         let step = if self.grounded { if riding { 0.24 } else { 0.31 } } else { 0.0 };
         let can_move = |x, z| !self.wall(x, z) && self.surface(x, z) <= self.y + step + 0.001;
@@ -834,6 +881,11 @@ impl Game {
     pub fn action(&self) -> Option<Action> {
         if self.aboard || self.dead() { return None; }
         if self.mounted.is_some() { return Some(Action::Dismount); }
+        if let Some(tunnel) = self.tunnel_near(self.z, 0.0).filter(|&tunnel| {
+            self.tunnel_blocked(tunnel) && (self.x * 0.65).hypot(self.z - tunnel.blockage()) < 2.15
+        }) {
+            return Some(Action::ClearTunnel(tunnel));
+        }
         if self.y >= DECK - 0.05 && self.in_cabin(1.04) {
             let (x, z) = self.carriage_local(self.x, self.z, self.train);
             if (x - BENCH_X).hypot(z - BENCH_Z) < 0.67 {
@@ -998,7 +1050,7 @@ impl Game {
                 self.message("Склад: топливо ×2, металл ×8, доски ×6, патроны ×14, вода ×2.");
             }
             Some(Action::Loot(site)) => self.collect(site),
-            Some(Action::Salvage(_)) => {},
+            Some(Action::Salvage(_) | Action::ClearTunnel(_)) => {},
             Some(Action::Trade) => {
                 if self.metal < PUMP_PRICE {
                     self.message("Для обмена нужно 3 металлолома.");
@@ -1045,7 +1097,7 @@ mod tests {
 
     fn walk(game: &mut Game, distance: f32) {
         let (start_x, start_z) = (game.x, game.z);
-        for _ in 0..800 {
+        for _ in 0..2450 {
             let remaining = distance - (game.x - start_x).hypot(game.z - start_z);
             if remaining <= 0.002 { return; }
             game.update((remaining / 6.5).clamp(0.001, 0.01), 1.0, 0.0);
@@ -1068,6 +1120,20 @@ mod tests {
         }
         assert!(game.y >= DECK - 0.001);
         assert!(matches!(game.action(), Some(Action::Drive)));
+    }
+
+    #[test]
+    fn new_runs_have_2280_metres_between_junctions_even_after_rebase() {
+        let mut game = Game::with_seed(11);
+        let starts: Vec<_> = game.forks_near(2400.0, 2500.0).map(|fork| fork.start).collect();
+        assert_eq!(starts, [225.0, 2505.0, 4785.0]);
+        let skipped = Fork::new(game.origin, 1);
+        assert_eq!(game.track_x(skipped.start + 150.0), 0.0);
+        assert!(game.stations_near(skipped.station().z, 10.0).next().is_none());
+        game.origin = REBASE;
+        let starts: Vec<_> = game.forks_near(1750.0, 2300.0)
+            .map(|fork| fork.start + game.origin as f32).collect();
+        assert_eq!(starts, [2505.0, 4785.0, 7065.0]);
     }
 
     #[test]
@@ -1143,8 +1209,16 @@ mod tests {
         for game in [&mut left, &mut right] {
             while game.train < fork.start + 100.0 { game.update(0.01, 1.0, 0.0); }
         }
-        assert_eq!(left.train_x(), -8.0);
-        assert_eq!(right.train_x(), 12.0);
+        assert!(left.train_x() < -33.0);
+        assert!(right.train_x() > 40.0);
+        for distance in [55.0, 90.0, 150.0] {
+            let z = fork.start + distance;
+            assert!(left.track_yaw(z) < 0.0 && right.track_yaw(z) > 0.0);
+        }
+        let tower = left.house(1);
+        assert!((tower.x - left.track_x(tower.z)).abs() < 15.0);
+        let station = fork.station();
+        assert!((station.x - right.track_x(station.z)).abs() < 12.0);
         assert!(left.speed > right.speed + 3.0);
         right.select_route(Route::Water);
         assert_eq!(right.chosen_route(fork), Route::Depot);
@@ -1207,19 +1281,21 @@ mod tests {
         game.collect(tower);
         assert_eq!(game.reserve_water, 6);
 
-        game.x = game.train_x() + 2.3;
         game.y = 0.0;
         game.z = game.train - FIRST_WAGON;
+        game.x = game.track_x(game.z) + 2.3;
         let water = game.water;
         game.interact();
         assert_eq!((game.reserve_water, game.water), (5, water + 1));
 
         game.z -= WAGON_SPACING;
+        game.x = game.track_x(game.z) + 2.3;
         game.condition = 54.0;
         game.interact();
         assert_eq!((game.condition, game.metal), (89.0, 0));
 
         game.z -= WAGON_SPACING;
+        game.x = game.track_x(game.z) + 2.3;
         assert!(game.spotlight().is_some());
         game.interact();
         assert!(game.spotlight().is_none());
@@ -1374,19 +1450,39 @@ mod tests {
             let stop = game.house(id);
             let loot = game.loot(stop);
             let distance = game.origin as f32 + stop.z;
-            for _ in 0..3000 {
+            for _ in 0..4200 {
                 let remaining = distance - (game.origin as f32 + game.train);
                 if remaining <= 0.3 { break; }
-                let input = if remaining <= game.speed * game.speed / 76.0 { -1.0 } else { 1.0 };
+                let braking_distance = game.tunnel_stop_distance().map_or(remaining, |tunnel| remaining.min(tunnel));
+                let input = if game.speed > 0.0 && braking_distance <= game.speed * game.speed / 76.0 { -1.0 } else { 1.0 };
                 game.update(0.01, input, 0.0);
+                if game.tunnel_stop_distance() == Some(0.0) {
+                    let tunnel = game.tunnel_near(game.train, 0.0).unwrap();
+                    game.interact();
+                    walk_to_z(&mut game, tunnel.blockage());
+                    game.work(2.5, true);
+                    assert!(!game.tunnel_blocked(tunnel));
+                    walk_into_cab(&mut game);
+                    game.interact();
+                }
             }
             assert!((distance - (game.origin as f32 + game.train)).abs() < 2.0);
             game.interact();
             assert!(!game.aboard);
             assert_eq!(game.speed, 0.0);
             let (supply_x, supply_z) = game.house(id).supplies();
-            walk_to_z(&mut game, supply_z);
-            walk_to_x(&mut game, supply_x);
+            let portal = game.tunnel_near(game.train, 0.0).map(|tunnel| {
+                if game.train - tunnel.start < tunnel.end() - game.train { tunnel.start - 1.0 } else { tunnel.end() + 1.0 }
+            });
+            if let Some(portal) = portal {
+                walk_to_z(&mut game, portal);
+                walk_to_x(&mut game, stop.x.signum() * 8.0);
+                walk_to_z(&mut game, supply_z);
+                walk_to_x(&mut game, supply_x);
+            } else {
+                walk_to_z(&mut game, supply_z);
+                walk_to_x(&mut game, supply_x);
+            }
             let fuel = game.fuel;
             game.interact();
             if stop.kind() == SiteKind::Wreck {
@@ -1401,6 +1497,10 @@ mod tests {
             if game.thirst < 48.0 { game.eat(true); }
 
             let return_x = game.train_x() + stop.x.signum() * 2.7;
+            if let Some(portal) = portal {
+                walk_to_x(&mut game, stop.x.signum() * 8.0);
+                walk_to_z(&mut game, portal);
+            }
             walk_to_x(&mut game, return_x);
             walk_into_cab(&mut game);
             game.interact();
@@ -1411,6 +1511,41 @@ mod tests {
         assert!(game.distance() > 4000);
         assert!(game.origin > 0);
         assert!(!game.dead());
+    }
+
+    #[test]
+    fn tunnel_warning_collision_and_clearance() {
+        let mut game = Game::with_seed(11);
+        let tunnel = game.tunnel_near(800.0, 0.0).unwrap();
+        game.train = tunnel.blockage() - 29.0;
+        let early = game.tunnel_warning_interval().unwrap();
+        game.wagons = vec![Wagon::Spotlight];
+        game.spotlight_on = true;
+        assert!(game.tunnel_warning_interval().is_none());
+        game.wagons.clear();
+        game.train = tunnel.blockage() - 6.0;
+        assert!(game.tunnel_warning_interval().unwrap() < early);
+        game.speed = 22.0;
+        game.update(0.035, 1.0, 0.0);
+        assert_eq!(game.tunnel_stop_distance(), Some(0.0));
+        assert_eq!(game.speed, 0.0);
+        assert!(game.condition < 83.0);
+        let (fuel, condition) = (game.fuel, game.condition);
+        game.update(0.035, 1.0, 0.0);
+        assert_eq!((game.fuel, game.condition), (fuel, condition));
+        game.interact();
+        walk_to_z(&mut game, tunnel.blockage());
+        assert!(game.sheltered());
+        game.work(1.3, true);
+        game.work(0.01, false);
+        game.work(1.3, true);
+        assert!(game.tunnel_blocked(tunnel));
+        game.work(1.2, true);
+        assert!(!game.tunnel_blocked(tunnel));
+        walk_into_cab(&mut game);
+        game.interact();
+        for _ in 0..100 { game.update(0.01, 1.0, 0.0); }
+        assert!(game.train > tunnel.blockage());
     }
 
     #[test]

@@ -7,7 +7,10 @@ use std::{
 
 use super::{DAY_LENGTH, Game, HashMap, HashSet, Route, Wagon, Zombie};
 
-const HEADER: &[u8] = b"DESERT-RAIL\x01";
+const HEADER: &[u8] = b"DESERT-RAIL\x04";
+const SPARSE_HEADER: &[u8] = b"DESERT-RAIL\x03";
+const DENSE_HEADER: &[u8] = b"DESERT-RAIL\x02";
+const LEGACY_HEADER: &[u8] = b"DESERT-RAIL\x01";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -210,7 +213,7 @@ impl Wire for Zombie {
         let x = f32::read(bytes)?;
         let z = f32::read(bytes)?;
         Ok(Self {
-            x, z, y: f32::read(bytes)?, appearance: Self::appearance_at(x, z),
+            x, z, y: f32::read(bytes)?,
             yaw: f32::read(bytes)?, stride: f32::read(bytes)?, attack: f32::read(bytes)?,
         })
     }
@@ -236,22 +239,64 @@ impl Game {
     fn encode(&self) -> Vec<u8> {
         let mut bytes = HEADER.to_vec();
         save_fields!(encode, self, &mut bytes);
+        self.dense_forks_through.write(&mut bytes);
+        self.cleared_tunnels.write(&mut bytes);
         checksum(&bytes).write(&mut bytes);
         bytes
+    }
+
+    fn realign_legacy_position(&mut self) {
+        use crate::route::Fork;
+        let old_track = |z: f32, route: Route| {
+            let from_start = z - Fork::from_position(self.origin, z).start;
+            let t = (from_start.min(252.0 - from_start) / 51.0).clamp(0.0, 1.0);
+            let bias = if route == Route::Water { -8.0 } else { 12.0 };
+            bias * t * t * (3.0 - 2.0 * t)
+        };
+        let route = self.chosen_route(Fork::from_position(self.origin, self.z));
+        let old_rail = old_track(self.z, route);
+        let station_shift = self.stations_near(self.z, 7.0)
+            .find(|_| (self.x - 23.5).abs() <= 7.6).map(|station| station.x - 23.5);
+        let house_shift = self.houses_near(self.z, 6.0).find_map(|house| {
+            let old_x = if house.id % 2 == 0 { 14.0 + old_track(house.z, Route::Depot) }
+                else { -14.0 + old_track(house.z, Route::Water) };
+            ((self.x - old_x).abs() <= 6.5).then_some(house.x - old_x)
+        });
+        // Preserve the player's offset beside a relocated landmark or train.
+        let train_shift = ((self.x - old_rail).abs() <= 6.5
+            && self.z >= self.train - 8.15 * self.wagons.len() as f32 - 17.0
+            && self.z <= self.train + 10.0).then(|| self.track_x(self.z) - old_rail);
+        self.x += station_shift.or(house_shift).or(train_shift).unwrap_or(0.0);
     }
 
     fn decode(bytes: &[u8]) -> io::Result<Self> {
         if bytes.len() > MAX_BYTES { return Err(invalid()); }
         let (body, mut footer) = bytes.split_at_checked(bytes.len().saturating_sub(4)).ok_or_else(invalid)?;
-        let mut payload = body.strip_prefix(HEADER).ok_or_else(invalid)?;
+        let legacy = body.starts_with(LEGACY_HEADER);
+        let dense = body.starts_with(DENSE_HEADER);
+        let sparse = body.starts_with(SPARSE_HEADER);
+        let header = if legacy { LEGACY_HEADER } else if dense { DENSE_HEADER } else if sparse { SPARSE_HEADER } else { HEADER };
+        let mut payload = body.strip_prefix(header).ok_or_else(invalid)?;
         if u32::read(&mut footer)? != checksum(body) { return Err(invalid()); }
         let mut game = Self::with_seed(0);
         save_fields!(decode, game, &mut payload);
+        game.dense_forks_through = if dense || legacy {
+            // Keep the part of the old route the run has already reached or selected.
+            let visited = if game.aboard { game.train } else { game.train.max(game.z) };
+            let current = crate::route::Fork::from_position(game.origin, visited).id;
+            game.route_choices.keys().copied().max().map_or(current, |choice| choice.max(current))
+        } else {
+            i64::read(&mut payload)?
+        };
+        if header == HEADER {
+            game.cleared_tunnels = HashSet::read(&mut payload)?;
+        }
         if !payload.is_empty() || game.dead() || game.aboard && game.mounted.is_some()
             || !(0.0..DAY_LENGTH).contains(&game.day_clock) || !(0.0..112.0).contains(&game.storm_clock)
         {
             return Err(invalid());
         }
+        if legacy && !game.aboard { game.realign_legacy_position(); }
         Ok(game)
     }
 }
@@ -263,6 +308,37 @@ mod tests {
     use crate::route::{Fork, Furniture};
 
     #[test]
+    fn existing_junctions_are_kept_and_new_ones_are_sparse() {
+        let mut game = Game::with_seed(11);
+        let active = Fork::new(0, 1);
+        game.train = active.start + 100.0;
+        game.route_choices.insert(1, Route::Depot);
+        let mut bytes = DENSE_HEADER.to_vec();
+        save_fields!(encode, game, &mut bytes);
+        checksum(&bytes).write(&mut bytes);
+        let loaded = Game::decode(&bytes).unwrap();
+        assert_eq!(loaded.train_x(), active.track_x(game.train, Route::Depot));
+        assert_eq!(loaded.track_x(Fork::new(0, 2).start + 100.0), 0.0);
+        assert_ne!(loaded.track_x(Fork::new(0, 3).start + 100.0), 0.0);
+        assert_eq!(Game::decode(&loaded.encode()).unwrap().dense_forks_through, 1);
+    }
+
+    #[test]
+    fn legacy_save_restores_player_beside_relocated_train() {
+        let mut game = Game::with_seed(11);
+        game.train = 280.0;
+        game.z = game.train;
+        game.x = -5.4;
+        game.aboard = false;
+        let mut bytes = LEGACY_HEADER.to_vec();
+        save_fields!(encode, game, &mut bytes);
+        checksum(&bytes).write(&mut bytes);
+        let restored = Game::decode(&bytes).unwrap();
+        assert_eq!(restored.train, 280.0);
+        assert!((restored.x - restored.train_x() - 2.6).abs() < 0.001);
+    }
+
+    #[test]
     fn restores_run_state_and_rejects_damaged_data() {
         let mut game = Game::with_seed(23);
         game.origin = 3040;
@@ -271,6 +347,7 @@ mod tests {
         game.wood = 17;
         game.cargo_metal = 22;
         game.open_stations.insert(3);
+        game.cleared_tunnels.insert(0);
         game.looted.insert(17);
         game.route_choices.insert(4, Route::Depot);
         game.furniture_stock = (2, 1);
@@ -278,6 +355,12 @@ mod tests {
         game.parked_horses.insert(3, (20.0, 675.0));
         let encoded = game.encode();
         let recovered = Game::decode(&encoded).unwrap();
+        assert_eq!(recovered.cleared_tunnels, game.cleared_tunnels);
+        let mut sparse = SPARSE_HEADER.to_vec();
+        save_fields!(encode, game, &mut sparse);
+        game.dense_forks_through.write(&mut sparse);
+        checksum(&sparse).write(&mut sparse);
+        assert!(Game::decode(&sparse).unwrap().cleared_tunnels.is_empty());
         assert_eq!((recovered.loot_seed, recovered.distance(), recovered.wood), (23, 3180, 17));
         assert_eq!(recovered.wagons, game.wagons);
         assert!(recovered.has_wagon_furniture(1, Furniture::Cupboard));

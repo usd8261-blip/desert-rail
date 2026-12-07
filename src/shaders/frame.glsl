@@ -6,6 +6,7 @@ layout(std140, set = 0, binding = 0) uniform Frame {
     vec4 train;
     vec4 spotlight;
     vec4 station_light;
+    vec4 tunnel;
     vec4 weather;
     vec4 light_cycle;
     vec4 texture_origin;

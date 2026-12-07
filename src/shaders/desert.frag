@@ -116,7 +116,16 @@ void main() {
         float loading_lamp = station_light.z * (1.0 - smoothstep(0.9, 10.1, length(station_delta)));
         vec3 night_light = moonlight + lantern * (near_light * 0.73 + lamp * 0.90 + room * 0.40 + loading_lamp * 1.15)
             + vec3(0.82, 0.93, 1.0) * flood * 1.05;
-        color = pigment * (mix(light, night_light, night) + lantern * flash * 0.75) * textured + glint;
+        float depth = min(world.z - tunnel.x, tunnel.y - world.z);
+        float interior = tunnel.w * (1.0 - smoothstep(tunnel.z + 0.02, tunnel.z + 0.55, abs(world.x)))
+            * (1.0 - smoothstep(6.48, 7.04, world.y)) * smoothstep(0.0, 20.0, depth);
+        float short_beam = lamp * (1.0 - smoothstep(2.0, 18.0, beam_z));
+        float searchlight = spotlight.z * step(0.0, beam_offset.z) * (1.0 - smoothstep(12.0, 62.0, beam_z))
+            * (1.0 - smoothstep(1.0, 4.1 + beam_z * 0.055, length(beam_offset.xy + vec2(0.0, 1.35))));
+        vec3 tunnel_light = vec3(0.036, 0.043, 0.056) + lantern * (short_beam * 1.40 + near_light * 0.80)
+            + vec3(0.83, 0.90, 1.0) * (searchlight * 1.68 + flood * 0.36);
+        vec3 surface_light = mix(mix(light, night_light, night), tunnel_light, interior);
+        color = pigment * (surface_light + lantern * flash * 0.75) * textured + glint * (1.0 - interior);
 
         if (world.y < 0.11 && n.y > 0.8) {
             vec2 ground = world.xz;
@@ -126,13 +135,14 @@ void main() {
             }
             color *= 1.0 - shadow * 0.33;
         }
-        if (sky > 1.5) { color = max(color, pigment * mix(0.76, 0.98, night)); }
+        if (sky > 1.5) { color = max(color, pigment * mix(0.76, 0.98, night) * (1.0 - interior * 0.90)); }
         float low_dust = exp(-max(world.y, 0.0) * 0.16);
         float dust = 1.0 - exp(-distance_to_eye * (0.0038 + low_dust * 0.002 + weather.x * 0.05));
-        color = mix(color, fog_color, dust * 0.88);
+        color = mix(color, mix(fog_color, vec3(0.022, 0.026, 0.031), interior), dust * 0.88);
     }
     vec2 uv = gl_FragCoord.xy / (viewport.xy * 2.0) - 0.5;
-    if (weather.x > 0.0) {
+    float sheltered_eye = tunnel.w * float(eye.z > tunnel.x && eye.z < tunnel.y && abs(eye.x) < tunnel.z);
+    if (weather.x > 0.0 && sheltered_eye < 0.5) {
         vec2 drift = vec2(uv.x * 11.0 + weather.y * 7.0, uv.y * 72.0 - uv.x * 12.0);
         float wind = smoothstep(0.61, 0.88, noise(drift));
         color = mix(color, mix(vec3(0.73, 0.52, 0.34), vec3(0.19, 0.16, 0.16), night), weather.x * (0.28 + wind * 0.22));
