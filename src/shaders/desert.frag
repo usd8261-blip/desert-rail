@@ -28,6 +28,7 @@ float shade_box(vec2 p, vec2 center, vec2 half_size) {
 }
 
 float sunlight(vec3 p, vec3 n) {
+    if (graphics.y < 0.5) { return 1.0; }
     vec3 shadow = sun_projection(p + n * 0.065);
     float edge = max(abs(shadow.x), abs(shadow.y));
     if (edge >= 0.99 || shadow.z <= 0.0 || shadow.z >= 1.0) { return 1.0; }
@@ -52,7 +53,9 @@ void main() {
         color += vec3(0.27, 0.15, 0.055) * pow(glow, 23.0);
         color += vec3(0.44, 0.27, 0.11) * smoothstep(0.9991, 0.99945, glow);
         vec2 clouds = ray.xz / (altitude + 0.22) * vec2(2.4, 6.4);
-        float density = noise(clouds) * 0.57 + noise(clouds * 2.3) * 0.28 + noise(clouds * 5.1) * 0.15;
+        float density = graphics.x > 0.5
+            ? noise(clouds) * 0.57 + noise(clouds * 2.3) * 0.28 + noise(clouds * 5.1) * 0.15
+            : noise(clouds) * 0.72;
         float wisps = smoothstep(0.51, 0.72, density) * smoothstep(0.02, 0.22, altitude);
         vec3 cloud_tint = mix(vec3(0.69,0.68,0.63), vec3(1.0,0.86,0.66), pow(glow, 6.0));
         color = mix(color, cloud_tint, wisps * 0.54);
@@ -74,7 +77,7 @@ void main() {
         float chop = mix(0.75, 1.65, weather.x);
         vec2 slope = a * cos(dot(p, a) - time * 2.0) * 0.064
                    + b * cos(dot(p, b) + time * 2.8) * 0.026
-                   + c * cos(dot(p, c) - time * 3.9) * 0.015;
+                   + c * cos(dot(p, c) - time * 3.9) * 0.015 * graphics.x;
         vec3 n = normalize(vec3(-slope.x * chop, 1.0, -slope.y * chop));
         vec3 viewer = normalize(eye.xyz - world);
         vec3 reflected = reflect(-viewer, n);
@@ -87,7 +90,7 @@ void main() {
         float altitude = clamp(reflected.y, 0.0, 1.0);
         vec3 day_reflection = mix(haze, vec3(0.26, 0.47, 0.56), pow(altitude, 0.40));
         vec3 night_reflection = mix(night_haze, vec3(0.05, 0.08, 0.15), altitude);
-        float sparkle = pow(max(dot(reflected, sun), 0.0), 110.0) * sunlight(world, n);
+        float sparkle = pow(max(dot(reflected, sun), 0.0), 110.0) * sunlight(world, n) * graphics.x;
         float shimmer = pow(max(dot(reflected, sun), 0.0), 24.0);
         vec3 sky_reflection = mix(day_reflection, night_reflection, night);
         color = mix(bed, sky_reflection, fresnel * 0.87);
@@ -100,7 +103,7 @@ void main() {
         float distance_to_eye = length(world - eye.xyz);
 
         vec2 p = world.xz + vec2(0.0, texture_origin.x) + world.y * vec2(0.71, 0.47);
-        float grain = noise(p * 21.0) - 0.5;
+        float grain = graphics.x > 0.5 ? noise(p * 21.0) - 0.5 : 0.0;
         float mottling = noise(p * 1.75) - 0.5;
         float broad = noise(p * 0.12) - 0.5;
         float ripples = sin(dot(p, vec2(6.6, 3.0)) + noise(p * 0.43) * 6.0);
@@ -111,7 +114,7 @@ void main() {
         vec3 viewer = normalize(eye.xyz - world);
         float steel = smoothstep(0.015, 0.13, pigment.b - pigment.r)
             * smoothstep(0.2, 0.48, pigment.g) * (1.0 - sand);
-        float ridge = cos(dot(p, vec2(6.6, 3.0)) + noise(p * 0.43) * 6.0);
+        float ridge = graphics.x > 0.5 ? cos(dot(p, vec2(6.6, 3.0)) + noise(p * 0.43) * 6.0) : 0.0;
         vec3 surf = normalize(n + vec3(ridge, 0.0, ridge * 0.4) * sand * close_detail * max(n.y, 0.0) * 0.095);
         float direct = max(dot(surf, sun), 0.0);
         float visibility = night < 0.98 ? sunlight(world, n) : 1.0;
@@ -166,13 +169,14 @@ void main() {
         if (sky > 1.5) { color = max(color, pigment * mix(0.76, 0.98, night) * (1.0 - interior * 0.90)); }
         float low_dust = exp(-max(world.y, 0.0) * 0.16);
         float dust = 1.0 - exp(-distance_to_eye * (0.0038 + low_dust * 0.002 + weather.x * 0.05));
-        color = mix(color, mix(fog_color, vec3(0.022, 0.026, 0.031), interior), dust * 0.88);
+        float horizon_fade = graphics.z < 260.0 ? smoothstep(graphics.z * 0.72, graphics.z, distance_to_eye) : 0.0;
+        color = mix(color, mix(fog_color, vec3(0.022, 0.026, 0.031), interior), max(dust * 0.88, horizon_fade));
     }
     vec2 uv = gl_FragCoord.xy / (viewport.xy * 2.0) - 0.5;
     float sheltered_eye = tunnel.w * float(eye.z > tunnel.x && eye.z < tunnel.y && abs(eye.x) < tunnel.z);
     if (weather.x > 0.0 && sheltered_eye < 0.5) {
         vec2 drift = vec2(uv.x * 11.0 + weather.y * 7.0, uv.y * 72.0 - uv.x * 12.0);
-        float wind = smoothstep(0.61, 0.88, noise(drift));
+        float wind = graphics.x > 0.5 ? smoothstep(0.61, 0.88, noise(drift)) : 0.0;
         color = mix(color, mix(vec3(0.73, 0.52, 0.34), vec3(0.19, 0.16, 0.16), night), weather.x * (0.28 + wind * 0.22));
     }
     color *= 1.0 - dot(uv, uv) * 0.28;

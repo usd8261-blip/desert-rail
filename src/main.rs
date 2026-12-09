@@ -1,8 +1,10 @@
 #![windows_subsystem = "windows"]
 mod game;
+mod audio;
 mod gpu;
 mod render;
 mod route;
+mod settings;
 mod terrain;
 mod ui;
 
@@ -65,52 +67,6 @@ unsafe extern "system" {
     fn SelectObject(dc: Handle, object: Handle) -> Handle;
     fn DeleteObject(object: Handle) -> i32;
     fn DeleteDC(dc: Handle) -> i32;
-}
-
-#[link(name = "winmm")]
-unsafe extern "system" {
-    fn PlaySoundW(sound: *const u16, module: Handle, flags: u32) -> i32;
-}
-
-fn play_signal(tunnel_warning: bool) {
-    // PlaySound keeps the memory address for asynchronous playback.
-    static RADIO: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    static TUNNEL: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    let sound = if tunnel_warning { &TUNNEL } else { &RADIO };
-    let wave = sound.get_or_init(|| {
-        const RATE: u32 = 16000;
-        const SAMPLES: u32 = RATE / 5;
-        let mut bytes = b"RIFF".to_vec();
-        bytes.extend((36 + SAMPLES).to_le_bytes());
-        bytes.extend(b"WAVEfmt ");
-        bytes.extend(16_u32.to_le_bytes());
-        bytes.extend(1_u16.to_le_bytes()); // PCM
-        bytes.extend(1_u16.to_le_bytes()); // mono
-        bytes.extend(RATE.to_le_bytes());
-        bytes.extend(RATE.to_le_bytes());
-        bytes.extend(1_u16.to_le_bytes());
-        bytes.extend(8_u16.to_le_bytes());
-        bytes.extend(b"data");
-        bytes.extend(SAMPLES.to_le_bytes());
-        let mut state = 0x243f6a88_u32;
-        for i in 0..SAMPLES {
-            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            let time = i as f32 / RATE as f32;
-            let burst = if tunnel_warning {
-                (146.0 * std::f32::consts::TAU * time).sin() * 30.0
-                    + (218.0 * std::f32::consts::TAU * time).sin() * 16.0
-            } else {
-                (620.0 * std::f32::consts::TAU * time).sin() * if time < 0.07 { 12.0 } else { 3.0 }
-            };
-            let noise = ((state >> 24) as f32 - 128.0) * if tunnel_warning { 0.09 } else { 0.20 };
-            let envelope = (time * 150.0).min(1.0) * ((0.2 - time) * 13.0).clamp(0.0, 1.0);
-            bytes.push((128.0 + envelope * (noise + burst)) as u8);
-        }
-        bytes
-    });
-    const SND_ASYNC_MEMORY_NO_DEFAULT: u32 = 0x0007;
-    // The UTF-16 pointer parameter is an opaque byte pointer in SND_MEMORY mode.
-    unsafe { PlaySoundW(wave.as_ptr().cast(), null_mut(), SND_ASYNC_MEMORY_NO_DEFAULT); }
 }
 
 extern "system" fn window_proc(window: Handle, msg: u32, w: usize, l: isize) -> isize {
@@ -211,6 +167,7 @@ fn main() {
         let mut game = Game::new();
         let slot = Slot::user();
         let mut ui = Ui::new(&slot);
+        let mut audio = audio::Audio::new();
         let mut last = Instant::now();
         let mut previous_keys = [false; 11];
         let mut suppress_fire = false;
@@ -233,13 +190,36 @@ fn main() {
             let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13)];
             let pressed = |index: usize| keys[index] && !previous_keys[index];
             let was_playing = ui.page == Page::Playing;
-            if pressed(0) { ui.escape(&game); }
+            if focused && ui.page == Page::Intro {
+                ui.intro_elapsed += dt;
+                if ui.intro_elapsed >= ui::INTRO_LENGTH || pressed(10) || pressed(0) {
+                    ui.apply(ui::Choice::StartJourney, &mut game, &slot);
+                    autosave_elapsed = 0.0;
+                    suppress_fire = true;
+                }
+            }
+            let editing = game.furniture_edit.is_some();
+            if pressed(0) && (was_playing || ui.page != Page::Playing) {
+                if editing { game.furniture_edit = None; }
+                else { ui.escape(&game); }
+            }
 
             let mut rect = Rect::default();
             GetClientRect(window, &mut rect);
-            if ui.page == Page::Playing && focused && was_playing && (pressed(2) || pressed(8)) {
+            if editing && ui.page == Page::Playing {
+                game.notice_time -= dt;
+                if pressed(2) { game.finish_furniture_edit(); }
+                if game.furniture_edit.is_some() {
+                    game.adjust_furniture(
+                        [direction(68, 65) * dt, direction(32, 67) * dt, direction(87, 83) * dt],
+                        [direction(38, 40) * dt * 1.5, direction(39, 37) * dt * 1.5,
+                            direction(82, 81) * dt * 1.5],
+                    );
+                }
+            } else if ui.page == Page::Playing && focused && was_playing && (pressed(2) || pressed(8)) {
                 let action = game.action();
                 match action {
+                    _ if pressed(8) && game.can_bunk() => game.toggle_rest(),
                     Some(Action::Craft) => ui.open(Page::Craft, &game),
                     Some(Action::PlaceFurniture(index)) if pressed(2) => ui.open(Page::Furnish(index), &game),
                     Some(Action::WagonService(Wagon::Cargo)) if pressed(2) => ui.open(Page::Cargo, &game),
@@ -266,7 +246,7 @@ fn main() {
                         }
                     }
                 }
-            } else if focused && was_playing {
+            } else if focused && was_playing && !editing && game.furniture_edit.is_none() {
                 let previous_radio_time = game.radio_time;
                 if pressed(3) { game.jump(); }
                 if pressed(4) { game.eat(false); }
@@ -274,16 +254,29 @@ fn main() {
                 if pressed(6) { game.select_route(route::Route::Water); }
                 if pressed(7) { game.select_route(route::Route::Depot); }
                 if pressed(9) { game.listen(); }
-                game.update(dt, direction(87, 83), direction(68, 65));
+                let forward = direction(87, 83);
+                let strafe = direction(68, 65);
+                if game.resting && (forward != 0.0 || strafe != 0.0 || keys[1] || keys[3]) {
+                    game.toggle_rest();
+                }
+                game.update(dt, forward, strafe);
+                for _ in 0..7 {
+                    if !game.resting { break; }
+                    game.update(dt, 0.0, 0.0);
+                }
                 game.work(dt, keys[2]);
                 if !keys[1] { suppress_fire = false; }
-                if keys[1] && !suppress_fire { game.fire(); }
-                if game.radio_time > previous_radio_time { play_signal(false); }
+                if keys[1] && !suppress_fire {
+                    let ammo = game.ammo;
+                    game.fire();
+                    if game.ammo < ammo { audio.play(audio::Sound::Shot); }
+                }
+                if game.radio_time > previous_radio_time { audio.play(audio::Sound::Radio); }
                 if let Some(interval) = game.tunnel_warning_interval() {
                     tunnel_signal = (tunnel_signal - dt).min(interval);
                     if tunnel_signal <= 0.0 {
                         tunnel_signal = interval;
-                        play_signal(true);
+                        audio.play(audio::Sound::Tunnel);
                     }
                 } else {
                     tunnel_signal = 0.0;
@@ -300,6 +293,7 @@ fn main() {
                 }
             }
             previous_keys = keys;
+            audio.pump(ui.settings);
 
             if rect.right > 0 && rect.bottom > 0
                 && let Err(error) = renderer.draw(rect.right as u32, rect.bottom as u32, &game, &ui)
@@ -309,7 +303,7 @@ fn main() {
             }
             thread::sleep(Duration::from_millis(12));
         }
-        if !matches!(ui.page, Page::Title | Page::ConfirmNew | Page::ConfirmDelete) && !game.dead() {
+        if ui.has_active_journey() && !game.dead() {
             ui.save(&game, &slot, false);
         }
         drop(renderer);

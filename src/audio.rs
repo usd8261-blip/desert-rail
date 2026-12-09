@@ -1,0 +1,147 @@
+use crate::{Handle, settings::Settings};
+use std::{f32::consts::TAU, ptr::null_mut};
+
+const RATE: u32 = 22_050;
+const FRAMES: usize = 768;
+const DONE: u32 = 1;
+
+#[repr(C, packed(1))]
+struct Format {
+    tag: u16, channels: u16, rate: u32, bytes_per_second: u32,
+    block_size: u16, bits: u16, extra: u16,
+}
+
+#[repr(C)]
+struct Header {
+    data: *mut u8, length: u32, recorded: u32, user: usize,
+    flags: u32, loops: u32, next: *mut Header, reserved: usize,
+}
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn waveOutOpen(handle: *mut Handle, device: u32, format: *const Format, callback: usize, instance: usize, flags: u32) -> u32;
+    fn waveOutPrepareHeader(handle: Handle, header: *mut Header, size: u32) -> u32;
+    fn waveOutWrite(handle: Handle, header: *mut Header, size: u32) -> u32;
+    fn waveOutReset(handle: Handle) -> u32;
+    fn waveOutUnprepareHeader(handle: Handle, header: *mut Header, size: u32) -> u32;
+    fn waveOutClose(handle: Handle) -> u32;
+}
+
+struct Buffer {
+    pcm: [i16; FRAMES],
+    header: Header,
+    prepared: bool,
+    queued: bool,
+}
+
+impl Buffer {
+    fn new() -> Box<Self> {
+        let mut buffer = Box::new(Self {
+            pcm: [0; FRAMES],
+            header: Header { data: null_mut(), length: (FRAMES * 2) as u32, recorded: 0, user: 0,
+                flags: 0, loops: 0, next: null_mut(), reserved: 0 },
+            prepared: false,
+            queued: false,
+        });
+        buffer.header.data = buffer.pcm.as_mut_ptr().cast();
+        buffer
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Sound { Shot, Radio, Tunnel }
+
+pub struct Audio {
+    output: Handle,
+    buffers: [Box<Buffer>; 2],
+    sample: u32,
+    voices: [Option<u32>; 3],
+    noise: u32,
+}
+
+impl Audio {
+    pub fn new() -> Self {
+        let format = Format { tag: 1, channels: 1, rate: RATE, bytes_per_second: RATE * 2,
+            block_size: 2, bits: 16, extra: 0 };
+        let mut output = null_mut();
+        if unsafe { waveOutOpen(&mut output, u32::MAX, &format, 0, 0, 0) } != 0 { output = null_mut(); }
+        Self { output, buffers: std::array::from_fn(|_| Buffer::new()), sample: 0,
+            voices: [None; 3], noise: 0x243f6a88 }
+    }
+
+    pub fn play(&mut self, sound: Sound) { self.voices[sound as usize] = Some(0); }
+
+    pub fn pump(&mut self, settings: Settings) {
+        if self.output.is_null() { return; }
+        let size = std::mem::size_of::<Header>() as u32;
+        for buffer in &mut self.buffers {
+            let header = &raw mut buffer.header;
+            if !buffer.prepared {
+                buffer.prepared = unsafe { waveOutPrepareHeader(self.output, header, size) } == 0;
+                if !buffer.prepared { continue; }
+            }
+            if buffer.queued && unsafe { std::ptr::read_volatile(&raw const (*header).flags) } & DONE == 0 {
+                continue;
+            }
+            for value in &mut buffer.pcm {
+                let mut sample = if settings.music != 0 { music(self.sample) * f32::from(settings.music) / 5.0 } else { 0.0 };
+                self.sample = (self.sample + 1) % (RATE * 24);
+                self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (self.noise >> 16) as f32 / 32768.0 - 1.0;
+                for (index, voice) in self.voices.iter_mut().enumerate() {
+                    if let Some(frame) = *voice {
+                        let time = frame as f32 / RATE as f32;
+                        if time >= 0.32 { *voice = None; }
+                        else {
+                            sample += effect(index, time, noise) * f32::from(settings.sound) / 5.0;
+                            *voice = Some(frame + 1);
+                        }
+                    }
+                }
+                *value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            }
+            buffer.queued = unsafe { waveOutWrite(self.output, header, size) } == 0;
+        }
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        if self.output.is_null() { return; }
+        unsafe {
+            waveOutReset(self.output);
+            for buffer in &mut self.buffers {
+                if buffer.prepared {
+                    waveOutUnprepareHeader(self.output, &mut buffer.header, std::mem::size_of::<Header>() as u32);
+                }
+            }
+            waveOutClose(self.output);
+        }
+    }
+}
+
+fn music(sample: u32) -> f32 {
+    let time = sample as f32 / RATE as f32;
+    let chord = (sample / (RATE * 6)) as usize;
+    let local = (sample % (RATE * 6)) as f32 / RATE as f32;
+    let chords = [[110.0, 130.81, 164.81, 246.94], [87.31, 130.81, 174.61, 220.0],
+        [98.0, 146.83, 196.0, 246.94], [82.41, 123.47, 164.81, 196.0]];
+    let envelope = (local / 0.8).min(1.0) * ((6.0 - local) / 1.45).min(1.0);
+    let pad = chords[chord].into_iter().map(|note| (note * time * TAU).sin()).sum::<f32>() * 0.034 * envelope;
+    let beat = (local / 1.5) as usize;
+    let age = local % 1.5;
+    let note = chords[chord][[2, 3, 1, 2][beat.min(3)]] * 2.0;
+    let pluck = (age * 24.0).min(1.0) * (1.0 - age / 1.5).powi(3)
+        * ((note * age * TAU).sin() + 0.20 * (note * age * TAU * 2.0).sin());
+    pad + pluck * 0.065
+}
+
+fn effect(index: usize, time: f32, noise: f32) -> f32 {
+    let fade = (1.0 - time / 0.32).max(0.0);
+    match index {
+        0 => (noise * 0.61 * (-time * 37.0).exp()
+            + (TAU * (105.0 * time - 110.0 * time * time)).sin() * 0.45 * (-time * 22.0).exp()) * fade,
+        1 => ((620.0 * TAU * time).sin() * 0.17 + noise * 0.06) * fade.powi(3),
+        _ => ((146.0 * TAU * time).sin() * 0.23 + (218.0 * TAU * time).sin() * 0.09) * fade.powi(2),
+    }
+}

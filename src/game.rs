@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, HashSet}, f32::consts::TAU};
 
-use crate::route::{FORK_LENGTH, Fork, Furniture, Lake, Route, Station, Tunnel, Wagon};
+use crate::route::{FORK_LENGTH, Fork, Furniture, FurniturePose, Lake, Route, Station, Tunnel, Wagon};
 
 #[path = "save.rs"]
 pub mod save;
@@ -10,6 +10,7 @@ const FIRST_HOUSE: i64 = 150;
 const REBASE: i64 = SPACING * 16;
 const FUEL_PER_CAN: f32 = 27.0;
 const COOLING_RANGE: f32 = 600.0;
+const FUEL_PATCH_RANGE: f32 = 800.0;
 pub const PUMP_PRICE: u32 = 3;
 pub const DECK: f32 = 1.11;
 pub const STEPS: [(f32, f32, f32); 3] = [
@@ -18,6 +19,8 @@ pub const STEPS: [(f32, f32, f32); 3] = [
     (-4.94, -4.46, 0.84),
 ];
 pub const WAGON_LENGTH: f32 = 7.0;
+pub const TRAIN_WIDTH_SCALE: f32 = 1.28;
+pub const SHELTER_ENTRY: f32 = 0.83;
 const FIRST_WAGON: f32 = 11.6;
 const WAGON_SPACING: f32 = 8.15;
 pub const BENCH_X: f32 = -0.75;
@@ -57,6 +60,7 @@ pub enum Action {
     ClearTunnel(Tunnel),
     FillAtLake,
     CoolEngine,
+    PatchFuelLine,
     Trade,
     Drive,
     Craft,
@@ -165,12 +169,17 @@ pub struct Game {
     pub wagons: Vec<Wagon>,
     pub recipe: Wagon,
     pub condition: f32,
+    pub resting: bool,
     pub cooling_remaining: f32,
+    pub fuel_patch_remaining: f32,
     pub reserve_water: u32,
     pub cargo_wood: u32,
     pub cargo_metal: u32,
     pub furniture_stock: (u32, u32),
     furniture_on_wagons: HashMap<u32, u8>,
+    furniture_poses: HashMap<(u32, u8), FurniturePose>,
+    extra_furniture: HashMap<u8, u32>,
+    pub furniture_edit: Option<(u32, Furniture, FurniturePose)>,
     furniture_taken: HashMap<i64, u8>,
     pub spotlight_on: bool,
     route_choices: HashMap<i64, Route>,
@@ -205,7 +214,7 @@ impl Game {
         Self::with_seed(elapsed.map_or(0, |time| time.as_nanos() as u64))
     }
 
-    fn with_seed(loot_seed: u64) -> Self {
+    pub(crate) fn with_seed(loot_seed: u64) -> Self {
         Self {
             loot_seed,
             storm_clock: 0.0, day_clock: 24.0, day: 1, zombies: Vec::new(),
@@ -213,9 +222,12 @@ impl Game {
             shot_flash: 0.0, hit_flash: 0.0, hurt_flash: 0.0, salvage_progress: 0.0, salvage_site: None,
             origin: 0, train: 0.0, speed: 0.0, fuel: 28.0, cans: 0,
             wood: 0, metal: 0, food: 1, water: 1, hunger: 100.0, thirst: 100.0,
-            health: 100.0, wagons: Vec::new(), recipe: Wagon::Flatbed, condition: 100.0, cooling_remaining: 0.0,
+            health: 100.0, wagons: Vec::new(), recipe: Wagon::Flatbed, condition: 100.0,
+            cooling_remaining: 0.0, fuel_patch_remaining: 0.0,
+            resting: false,
             reserve_water: 0, cargo_wood: 0, cargo_metal: 0,
             furniture_stock: (0, 0), furniture_on_wagons: HashMap::new(), furniture_taken: HashMap::new(), spotlight_on: false, route_choices: HashMap::new(), dense_forks_through: -1, open_stations: HashSet::new(), cleared_tunnels: HashSet::new(),
+            furniture_poses: HashMap::new(), extra_furniture: HashMap::new(), furniture_edit: None,
             looted_stations: HashSet::new(), radio: String::new(), radio_time: 0.0, last_radio_fork: None,
             storm_warning_given: false, mounted: None, horse_stride: 0.0, hoof_phase: 0.0, parked_horses: HashMap::new(),
             y: 0.0, vertical_speed: 0.0, grounded: true,
@@ -270,7 +282,7 @@ impl Game {
         let (sin, cos) = self.track_yaw(center).sin_cos();
         let dx = x - self.track_x(center);
         let dz = z - center;
-        (dx * cos - dz * sin, dx * sin + dz * cos)
+        ((dx * cos - dz * sin) / TRAIN_WIDTH_SCALE, dx * sin + dz * cos)
     }
 
     pub fn stations_near(&self, z: f32, radius: f32) -> impl Iterator<Item = Station> + '_ {
@@ -311,15 +323,90 @@ impl Game {
     }
 
     pub fn furniture_count(&self, furniture: Furniture) -> u32 {
-        match furniture { Furniture::Table => self.furniture_stock.0, Furniture::Cupboard => self.furniture_stock.1 }
+        match furniture { Furniture::Table => self.furniture_stock.0, Furniture::Cupboard => self.furniture_stock.1,
+            _ => self.extra_furniture.get(&furniture.code()).copied().unwrap_or(0) }
     }
 
     fn furniture_count_mut(&mut self, furniture: Furniture) -> &mut u32 {
-        match furniture { Furniture::Table => &mut self.furniture_stock.0, Furniture::Cupboard => &mut self.furniture_stock.1 }
+        match furniture { Furniture::Table => &mut self.furniture_stock.0, Furniture::Cupboard => &mut self.furniture_stock.1,
+            _ => self.extra_furniture.entry(furniture.code()).or_default() }
     }
 
     pub fn has_wagon_furniture(&self, index: u32, furniture: Furniture) -> bool {
         self.furniture_on_wagons.get(&index).copied().unwrap_or(0) & (1 << furniture.code()) != 0
+    }
+
+    pub fn furniture_pose(&self, index: u32, furniture: Furniture) -> FurniturePose {
+        self.furniture_poses.get(&(index, furniture.code())).copied().unwrap_or_else(|| furniture.default_pose())
+    }
+
+    pub fn begin_furniture_edit(&mut self, index: u32, furniture: Furniture) -> bool {
+        if !matches!(self.action(), Some(Action::PlaceFurniture(at)) if at == index)
+            || !self.has_wagon_furniture(index, furniture) { return false; }
+        let pose = self.furniture_pose(index, furniture);
+        self.furniture_edit = Some((index, furniture, pose));
+        self.notice_time = 0.0;
+        let center = self.train - FIRST_WAGON - index as f32 * WAGON_SPACING;
+        self.yaw = self.track_yaw(center) + (pose.center[0] * TRAIN_WIDTH_SCALE).atan2(pose.center[2]);
+        self.pitch = (pose.center[1] - 2.85).atan2((pose.center[0] * TRAIN_WIDTH_SCALE).hypot(pose.center[2]));
+        true
+    }
+
+    pub fn edit_camera(&self) -> Option<[f32; 3]> {
+        self.furniture_edit.map(|(index, _, _)| {
+            let z = self.train - FIRST_WAGON - index as f32 * WAGON_SPACING;
+            [self.track_x(z), 2.85, z]
+        })
+    }
+
+    pub fn adjust_furniture(&mut self, movement: [f32; 3], rotation: [f32; 3]) {
+        let Some((index, furniture, mut pose)) = self.furniture_edit else { return; };
+        for axis in 0..3 {
+            pose.center[axis] += movement[axis];
+            pose.rotation[axis] = (pose.rotation[axis] + rotation[axis]).rem_euclid(TAU);
+        }
+        let [x, y, z] = pose.extent(furniture);
+        if x > 1.18 || y > 1.25 || z > 2.70 { return; }
+        pose.center[0] = pose.center[0].clamp(x - 1.18, 1.18 - x);
+        pose.center[1] = pose.center[1].clamp(DECK + y, DECK + 2.50 - y);
+        pose.center[2] = pose.center[2].clamp(z - 2.70, 2.70 - z);
+        self.furniture_edit = Some((index, furniture, pose));
+    }
+
+    pub fn finish_furniture_edit(&mut self) {
+        if let Some((index, furniture, pose)) = self.furniture_edit {
+            let center = self.train - FIRST_WAGON - index as f32 * WAGON_SPACING;
+            let (x, z) = self.carriage_local(self.x, self.z, center);
+            let [w, h, d] = pose.extent(furniture);
+            if (x - pose.center[0]).abs() < w + 0.2 && (z - pose.center[2]).abs() < d + 0.2 {
+                self.message("Мебель пересекает твоё место. Сдвинь её и нажми E.");
+                return;
+            }
+            let [x, y, z] = pose.center;
+            if self.wagons[index as usize] == Wagon::Shelter
+                && ((x + w > 0.78 && z.abs() < SHELTER_ENTRY + d)
+                    || ((x - 0.75).abs() < 0.34 + w && (z + 1.66).abs() < 0.87 + d && y - h < DECK + 0.50))
+            {
+                self.message("Освободи вход и место у койки.");
+                return;
+            }
+            if self.furniture_overlaps(index, furniture, pose) {
+                self.message("Предметы пересекаются. Освободи место.");
+                return;
+            }
+            self.furniture_poses.insert((index, furniture.code()), pose);
+            self.furniture_edit = None;
+            self.message("Расстановка сохранена.");
+        }
+    }
+
+    fn furniture_overlaps(&self, index: u32, furniture: Furniture, pose: FurniturePose) -> bool {
+        let half = pose.extent(furniture);
+        Furniture::ALL.into_iter().any(|other| other != furniture && self.has_wagon_furniture(index, other) && {
+            let other_pose = self.furniture_pose(index, other);
+            let other_half = other_pose.extent(other);
+            (0..3).all(|axis| (pose.center[axis] - other_pose.center[axis]).abs() + 0.025 < half[axis] + other_half[axis])
+        })
     }
 
     pub fn can_craft_furniture(&self, furniture: Furniture) -> bool {
@@ -340,6 +427,10 @@ impl Game {
         if !matches!(self.action(), Some(Action::PlaceFurniture(at)) if at == index)
             || self.has_wagon_furniture(index, furniture) || self.furniture_count(furniture) == 0
         { return false; }
+        if self.furniture_overlaps(index, furniture, furniture.default_pose()) {
+            self.message("Освободи место для нового предмета.");
+            return false;
+        }
         *self.furniture_count_mut(furniture) -= 1;
         *self.furniture_on_wagons.entry(index).or_default() |= 1 << furniture.code();
         true
@@ -376,7 +467,8 @@ impl Game {
     }
 
     pub fn tunnel_blocked(&self, tunnel: Tunnel) -> bool {
-        !self.cleared_tunnels.contains(&tunnel.id)
+        mix_seed(self.loot_seed ^ (tunnel.id as u64).wrapping_mul(0x9e3779b97f4a7c15)) % 10 == 7
+            && !self.cleared_tunnels.contains(&tunnel.id)
     }
 
     pub fn tunnel_stop_distance(&self) -> Option<f32> {
@@ -543,6 +635,15 @@ impl Game {
         }
     }
 
+    fn zombie_train_body(&self, x: f32, z: f32, padding: f32) -> Option<(f32, f32, f32)> {
+        std::iter::once((self.train + 0.1, 1.53, 5.0))
+            .chain(self.wagon_centers(z, 6.0).map(|(center, _, _)| (center, 1.47, WAGON_LENGTH * 0.5)))
+            .find(|&(center, half_width, half_length)| {
+                let (x, z) = self.carriage_local(x, z, center);
+                x.abs() < half_width + padding / TRAIN_WIDTH_SCALE && z.abs() < half_length + padding
+            })
+    }
+
     fn update_zombies(&mut self, dt: f32) {
         if !self.is_night() {
             self.zombies.clear();
@@ -552,6 +653,11 @@ impl Game {
 
         let target_z = if self.aboard { self.train } else { self.z };
         let target_x = if self.aboard { self.train_x() } else { self.x };
+        let protected = self.aboard || (self.y >= DECK - 0.06
+            && (self.in_cabin(1.13) || self.wagon_centers(self.z, 3.2).any(|(center, wagon, _)| {
+                let (x, z) = self.carriage_local(self.x, self.z, center);
+                matches!(wagon, Wagon::Shelter | Wagon::Cargo) && x.abs() < 1.19 && z.abs() < 2.85
+            })));
         let spawn_ahead = if self.aboard { self.speed * 0.8 } else { 0.0 };
         let mut zombies = std::mem::take(&mut self.zombies);
         zombies.retain(|zombie| (zombie.x - target_x).hypot(zombie.z - target_z) < 70.0);
@@ -562,24 +668,51 @@ impl Game {
             self.zombie_serial = self.zombie_serial.wrapping_add(1);
             let x = (target_x + side * (8.0 + (roll % 9) as f32)).clamp(-147.0, 147.0);
             let z = target_z + 9.0 + ((roll >> 8) % 18) as f32 + spawn_ahead;
-            if !self.wall(x, z) && self.surface(x, z) < 1.3 {
+            if !self.wall(x, z) && self.zombie_train_body(x, z, 0.24).is_none() && self.surface(x, z) < 1.3 {
                 zombies.push(Zombie::new(x, z, self.surface(x, z)));
             }
             self.spawn_timer = if zombies.is_empty() { 1.0 } else { 3.6 };
         }
 
         for zombie in &mut zombies {
-            let goal_x = if self.aboard { target_x + 1.85 * (zombie.x - target_x).signum() } else { target_x };
-            let x = goal_x - zombie.x;
+            if let Some((center, half_width, half_length)) = self.zombie_train_body(zombie.x, zombie.z, 0.24) {
+                let (x, z) = self.carriage_local(zombie.x, zombie.z, center);
+                let width = half_width + 0.33 / TRAIN_WIDTH_SCALE;
+                let length = half_length + 0.33;
+                let (sin, cos) = self.track_yaw(center).sin_cos();
+                let mut sides = [(width.copysign(x), z), (-width.copysign(x), z),
+                    (x, length.copysign(z)), (x, -length.copysign(z))];
+                sides.sort_by(|a, b| ((a.0 - x) * TRAIN_WIDTH_SCALE).hypot(a.1 - z)
+                    .total_cmp(&(((b.0 - x) * TRAIN_WIDTH_SCALE).hypot(b.1 - z))));
+                for (x, z) in sides {
+                    let world_x = self.track_x(center) + x * TRAIN_WIDTH_SCALE * cos + z * sin;
+                    let world_z = center - x * TRAIN_WIDTH_SCALE * sin + z * cos;
+                    if !self.wall(world_x, world_z) && self.zombie_train_body(world_x, world_z, 0.24).is_none() {
+                        (zombie.x, zombie.z) = (world_x, world_z);
+                        zombie.y = self.surface(world_x, world_z);
+                        break;
+                    }
+                }
+            }
+            let x = target_x - zombie.x;
             let z = target_z - zombie.z;
             let distance = x.hypot(z);
             zombie.attack -= dt;
-            let target_floor = if self.aboard { DECK } else { self.y };
-            if distance < 1.25 && (target_floor - zombie.y).abs() < 1.55 && zombie.attack <= 0.0 {
-                self.health = (self.health - 12.0).max(0.0);
-                self.hurt_flash = 0.24;
-                if self.aboard { self.condition = (self.condition - 4.0).max(0.0); }
-                zombie.attack = 1.15;
+            if zombie.attack <= 0.0 {
+                if protected && distance < 5.5 && self.zombie_train_body(zombie.x, zombie.z, 0.75).is_some() {
+                    self.condition = (self.condition - 4.0).max(0.0);
+                    zombie.attack = 1.15;
+                } else if !protected && distance < 1.25 && (self.y - zombie.y).abs() < 1.55
+                    && (1..=4).all(|step| {
+                        let t = step as f32 / 5.0;
+                        let (x, z) = (zombie.x + x * t, zombie.z + z * t);
+                        !self.wall(x, z) && self.zombie_train_body(x, z, 0.0).is_none()
+                    })
+                {
+                    self.health = (self.health - 12.0).max(0.0);
+                    self.hurt_flash = 0.24;
+                    zombie.attack = 1.15;
+                }
             }
             if distance <= 0.8 { continue; }
             let heading = x.atan2(z);
@@ -589,7 +722,8 @@ impl Game {
                 let next_x = zombie.x + yaw.sin() * stride;
                 let next_z = zombie.z + yaw.cos() * stride;
                 let floor = self.surface(next_x, next_z);
-                if floor <= zombie.y + 0.30 && !self.wall(next_x, next_z) {
+                if floor <= zombie.y + 0.30 && !self.wall(next_x, next_z)
+                    && self.zombie_train_body(next_x, next_z, 0.24).is_none() {
                     zombie.x = next_x;
                     zombie.z = next_z;
                     zombie.y = floor;
@@ -612,14 +746,36 @@ impl Game {
         (elapsed / 3.0).min((24.0 - elapsed) / 4.0).clamp(0.0, 1.0)
     }
 
+    fn inside_shelter(&self) -> bool {
+        self.y >= DECK - 0.06 && self.wagon_centers(self.z, 4.0).any(|(center, wagon, _)| {
+            let (x, z) = self.carriage_local(self.x, self.z, center);
+            wagon == Wagon::Shelter && x.abs() < 1.19 && z.abs() < 2.85
+        })
+    }
+
+    pub fn can_bunk(&self) -> bool {
+        !self.aboard && self.mounted.is_none() && !self.dead() && self.y < 3.2 && self.inside_shelter()
+    }
+
+    pub fn toggle_rest(&mut self) {
+        if self.resting {
+            self.resting = false;
+            self.message("Ты прервал отдых.");
+        } else if self.can_bunk() {
+            if !self.is_night() {
+                self.message("Здесь можно переждать ночь после заката.");
+            } else {
+                self.resting = true;
+                self.message("Отдых до рассвета. X — встать.");
+            }
+        }
+    }
+
     pub fn sheltered(&self) -> bool {
         self.aboard
             || self.tunnel_near(self.z, 0.0).is_some_and(|tunnel| tunnel.contains(self.x, self.z))
             || (self.y >= DECK - 0.05 && self.in_cabin(1.12))
-            || (self.y >= DECK - 0.06 && self.wagon_centers(self.z, 4.0).any(|(center, wagon, _)| {
-                let (x, z) = self.carriage_local(self.x, self.z, center);
-                wagon == Wagon::Shelter && x.abs() < 1.19 && z.abs() < 2.85
-            }))
+            || self.inside_shelter()
             || self.stations_near(self.z, 5.5).any(|station| station.contains(self.x, self.z))
             || self.houses_near(self.z, 3.0).any(|site| {
                 site.kind() == SiteKind::House && self.y < 2.0 && (self.x - site.x).abs() < 2.85
@@ -682,11 +838,11 @@ impl Game {
         (self.condition <= 65.0 && self.cooling_remaining <= 0.0).then_some("Перегрев")
     }
 
-    pub fn fuel_leak(&self) -> bool { self.condition <= 30.0 }
+    pub fn fuel_leak(&self) -> bool { self.condition <= 30.0 && self.fuel_patch_remaining <= 0.0 }
 
     pub fn update(&mut self, dt: f32, forward: f32, strafe: f32) {
         if self.dead() { return; }
-        let previous_condition = self.condition;
+        let had_leak = self.fuel_leak();
         let was_overheated = self.engine_fault().is_some();
         self.notice_time -= dt;
         self.shot_cooldown -= dt;
@@ -706,7 +862,8 @@ impl Game {
         if depleted > 0 {
             self.health = (self.health - 7.0 * f32::from(depleted) * dt).max(0.0);
         } else {
-            self.health = (self.health + 1.5 * dt).min(100.0);
+            let recovery = if self.resting { 4.5 } else { 1.5 };
+            self.health = (self.health + recovery * dt).min(100.0);
         }
         if self.aboard {
             if forward > 0.0 && self.fuel > 0.0 {
@@ -735,13 +892,18 @@ impl Game {
             self.fuel = (self.fuel - distance * fuel_per_metre).max(0.0);
             self.condition = (self.condition - distance * 0.012).max(0.0);
             self.cooling_remaining = (self.cooling_remaining - distance).max(0.0);
+            self.fuel_patch_remaining = (self.fuel_patch_remaining - distance).max(0.0);
             self.train += distance;
         } else {
             self.walk(dt, forward, strafe);
         }
         self.update_zombies(dt);
-        if self.fuel_leak() && previous_condition > 30.0 {
-            self.message("Течь в топливной магистрали. В пути расход вырос.");
+        if self.resting && (self.hurt_flash > 0.0 || !self.is_night() || !self.can_bunk()) {
+            self.resting = false;
+            self.message(if self.hurt_flash > 0.0 { "Нападение прервало отдых!" } else { "Отдых завершён." });
+        }
+        if self.fuel_leak() && !had_leak {
+            self.message("Течь топлива. Остановись и подойди сбоку к передней части локомотива.");
         } else if self.engine_fault().is_some() && !was_overheated {
             self.message("Локомотив перегрелся. Остановись и подойди сбоку к котлу.");
         }
@@ -787,7 +949,8 @@ impl Game {
         for (center, kind, _) in self.wagon_centers(z, 1.15) {
             if matches!(kind, Wagon::Shelter | Wagon::Cargo) {
                 let (x, z) = self.carriage_local(x, z, center);
-                if z.abs() < 0.62 && (1.42..2.86).contains(&x) {
+                let entry = if kind == Wagon::Shelter { SHELTER_ENTRY } else { 0.62 };
+                if z.abs() < entry && (1.42..2.86).contains(&x) {
                     return if x < 1.90 { 0.84 } else if x < 2.38 { 0.56 } else { 0.28 };
                 }
             }
@@ -811,17 +974,22 @@ impl Game {
         let cabin = (-3.46..-0.60).contains(&cab_z) && cab_x.abs() < 1.37
             && (cab_x.abs() > 1.13 || cab_z > -0.83 || (cab_z < -3.19 && cab_x.abs() > 0.54));
         let bench = (cab_x - BENCH_X).abs() < 0.34 && (cab_z - BENCH_Z).abs() < 0.40;
-        let equipment = self.wagon_centers(z, 3.0).any(|(center, wagon, index)| {
+        let equipment = self.wagon_centers(z, 3.6).any(|(center, wagon, index)| {
             let (x, z) = self.carriage_local(x, z, center);
-            let furniture = (self.has_wagon_furniture(index, Furniture::Table) && (x + 0.62).abs() < 0.55 && (z - 1.85).abs() < 0.44)
-                || (self.has_wagon_furniture(index, Furniture::Cupboard) && (x + 0.73).abs() < 0.40 && (z + 1.80).abs() < 0.5);
+            let furniture = Furniture::ALL.into_iter().any(|item| self.has_wagon_furniture(index, item) && {
+                let pose = self.furniture_pose(index, item);
+                let [w, _, d] = pose.extent(item);
+                (x - pose.center[0]).abs() < w && (z - pose.center[2]).abs() < d
+            });
             furniture || match wagon {
                 Wagon::Flatbed => false,
                 Wagon::Water => x.abs() < 0.96 && z.abs() < 2.38,
                 Wagon::Workshop => x.abs() < 0.85 && z.abs() < 0.48,
                 Wagon::Spotlight => x.abs() < 0.88 && z.abs() < 0.80,
-                Wagon::Shelter => (1.19..1.43).contains(&x.abs()) && z.abs() < 2.83
-                    && !(x >= 0.0 && z.abs() < 0.62),
+                Wagon::Shelter => (x.abs() < 1.43 && (2.70..2.92).contains(&z.abs()))
+                    || ((1.19..1.43).contains(&x.abs()) && z.abs() < 2.83
+                        && !(x >= 0.0 && z.abs() < SHELTER_ENTRY))
+                    || ((0.41..1.09).contains(&x) && (-2.53..-0.79).contains(&z)),
                 Wagon::Cargo => (x.abs() < 1.14 && (1.30..2.70).contains(&z.abs()))
                     || ((1.19..1.43).contains(&x.abs()) && z.abs() < 2.83
                         && !(x >= 0.0 && z.abs() < 0.62)),
@@ -829,7 +997,7 @@ impl Game {
         });
         cabin || bench || equipment || self.tunnel_near(z, 0.0).is_some_and(|tunnel| {
             (Tunnel::HALF_WIDTH..Tunnel::HALF_WIDTH + 0.65).contains(&x.abs())
-                || self.tunnel_blocked(tunnel) && x.abs() < 1.75 && (z - tunnel.blockage()).abs() < 1.05
+                || self.tunnel_blocked(tunnel) && x.abs() < 1.75 * TRAIN_WIDTH_SCALE && (z - tunnel.blockage()).abs() < 1.05
         }) || self.stations_near(z, 5.8).any(|station| station.wall(x, z, self.station_open(station)))
             || self.houses_near(z, 3.65).any(|house| {
             let (dx, dz) = (x - house.x, (z - house.z).abs());
@@ -905,6 +1073,11 @@ impl Game {
         if self.aboard || self.dead() { return None; }
         if self.mounted.is_some() { return Some(Action::Dismount); }
         let (engine_x, engine_z) = self.carriage_local(self.x, self.z, self.train);
+        if self.fuel_leak() && (1.55..4.0).contains(&engine_x.abs())
+            && (1.7..5.8).contains(&engine_z) && self.y < 1.6
+        {
+            return Some(Action::PatchFuelLine);
+        }
         if self.engine_fault().is_some() && (1.55..3.5).contains(&engine_x.abs())
             && (-0.6..5.4).contains(&engine_z) && self.y < 1.6
         {
@@ -914,7 +1087,7 @@ impl Game {
             return Some(Action::FillAtLake);
         }
         if let Some(tunnel) = self.tunnel_near(self.z, 0.0).filter(|&tunnel| {
-            self.tunnel_blocked(tunnel) && (self.x * 0.65).hypot(self.z - tunnel.blockage()) < 2.15
+            self.tunnel_blocked(tunnel) && (self.x * 0.65 / TRAIN_WIDTH_SCALE).hypot(self.z - tunnel.blockage()) < 2.15
         }) {
             return Some(Action::ClearTunnel(tunnel));
         }
@@ -1024,8 +1197,8 @@ impl Game {
             self.speed = 0.0;
             self.aboard = false;
             let (sin, cos) = self.track_yaw(self.train).sin_cos();
-            self.x = self.train_x() + side * 2.6 * cos;
-            self.z = self.train - side * 2.6 * sin;
+            self.x = self.train_x() + side * 2.6 * TRAIN_WIDTH_SCALE * cos;
+            self.z = self.train - side * 2.6 * TRAIN_WIDTH_SCALE * sin;
             self.y = DECK;
             self.vertical_speed = 0.0;
             self.grounded = false;
@@ -1066,6 +1239,7 @@ impl Game {
                     let overheated = self.engine_fault().is_some();
                     self.condition = (self.condition + 35.0).min(100.0);
                     if self.condition > 65.0 { self.cooling_remaining = 0.0; }
+                    if self.condition > 30.0 { self.fuel_patch_remaining = 0.0; }
                     self.message(if had_leak && !self.fuel_leak() {
                         "Течь устранена. Проверь состояние локомотива."
                     } else if overheated && self.engine_fault().is_none() {
@@ -1099,6 +1273,10 @@ impl Game {
                     self.cooling_remaining = COOLING_RANGE;
                     self.message("Локомотив охлаждён на следующие 600 м.");
                 }
+            }
+            Some(Action::PatchFuelLine) => {
+                self.fuel_patch_remaining = FUEL_PATCH_RANGE;
+                self.message("Течь временно устранена на 800 м пути.");
             }
             Some(Action::FillAtLake) => {
                 if self.water < 6 {
@@ -1373,7 +1551,7 @@ mod tests {
     }
 
     #[test]
-    fn zombies_arrive_at_night_damage_a_stopped_player_and_leave_at_dawn() {
+    fn zombies_hit_the_train_without_hurting_the_driver_and_leave_at_dawn() {
         let mut game = Game::with_seed(11);
         game.update(0.01, 0.0, 0.0);
         assert!(game.zombies.is_empty());
@@ -1384,7 +1562,9 @@ mod tests {
         game.zombies.clear();
         game.zombies.push(Zombie::new(1.86, game.train + 0.9, 0.0));
         for _ in 0..30 { game.update(0.01, 0.0, 0.0); }
-        assert!(game.health < 90.0);
+        assert_eq!(game.health, 100.0);
+        assert!(game.condition < 100.0);
+        assert!(game.zombies.iter().all(|zombie| game.zombie_train_body(zombie.x, zombie.z, 0.24).is_none()));
         game.day_clock = NIGHT_END - 0.01;
         game.update(0.02, 0.0, 0.0);
         assert!(!game.is_night());
@@ -1535,7 +1715,7 @@ mod tests {
             });
             if let Some(portal) = portal {
                 walk_to_z(&mut game, portal);
-                walk_to_x(&mut game, stop.x.signum() * 8.0);
+                walk_to_x(&mut game, stop.x.signum() * 10.15);
                 walk_to_z(&mut game, supply_z);
                 walk_to_x(&mut game, supply_x);
             } else {
@@ -1557,7 +1737,7 @@ mod tests {
 
             let return_x = game.train_x() + stop.x.signum() * 2.7;
             if let Some(portal) = portal {
-                walk_to_x(&mut game, stop.x.signum() * 8.0);
+                walk_to_x(&mut game, stop.x.signum() * 10.15);
                 walk_to_z(&mut game, portal);
             }
             walk_to_x(&mut game, return_x);
@@ -1587,6 +1767,71 @@ mod tests {
         game.interact();
         assert_eq!(game.water, 6);
         assert!(game.wall(Lake::X, lake.z));
+    }
+
+    #[test]
+    fn shelter_has_a_walkable_entry_and_furniture_can_move_and_turn() {
+        let mut game = Game::with_seed(11);
+        game.wagons = vec![Wagon::Shelter];
+        game.aboard = false;
+        game.z = -FIRST_WAGON;
+        game.x = 3.9;
+        walk_to_x(&mut game, 0.0);
+        assert!(game.can_bunk());
+        game.furniture_stock.0 = 1;
+        assert!(game.place_furniture(0, Furniture::Table));
+        assert!(game.begin_furniture_edit(0, Furniture::Table));
+        game.adjust_furniture([0.3, 0.4, 0.1], [0.2, 0.3, 0.4]);
+        game.finish_furniture_edit();
+        assert!(game.furniture_edit.is_none());
+        let pose = game.furniture_pose(0, Furniture::Table);
+        assert_eq!(pose.rotation, [0.2, 0.3, 0.4]);
+        assert_ne!(pose.center, Furniture::Table.default_pose().center);
+        assert_eq!(game.furniture_count(Furniture::Table), 0);
+    }
+
+    #[test]
+    fn shelter_rest_is_free_heals_and_ends_at_dawn() {
+        let mut game = Game::with_seed(11);
+        game.wagons = vec![Wagon::Shelter];
+        game.day_clock = NIGHT_START;
+        game.toggle_rest();
+        assert!(!game.resting);
+        game.aboard = false;
+        game.z = -FIRST_WAGON;
+        game.y = DECK;
+        game.health = 50.0;
+        game.food = 0;
+        game.water = 0;
+        let (hunger, thirst) = (game.hunger, game.thirst);
+        game.toggle_rest();
+        assert!(game.resting);
+        assert_eq!((game.food, game.water), (0, 0));
+        assert_eq!((game.hunger, game.thirst), (hunger, thirst));
+        game.update(0.05, 0.0, 0.0);
+        assert!(game.health > 50.2);
+        game.day_clock = NIGHT_END - 0.01;
+        game.update(0.05, 0.0, 0.0);
+        assert!(!game.resting);
+    }
+
+    #[test]
+    fn fuel_line_can_be_patched_with_no_materials_at_zero_condition() {
+        let mut game = Game::with_seed(11);
+        game.condition = 0.0;
+        game.metal = 0;
+        game.interact();
+        game.z = game.train + 3.0;
+        assert!(matches!(game.action(), Some(Action::PatchFuelLine)));
+        game.interact();
+        assert!(!game.fuel_leak());
+        assert_eq!(game.fuel_patch_remaining, FUEL_PATCH_RANGE);
+        assert_eq!(game.metal, 0);
+        game.aboard = true;
+        game.fuel_patch_remaining = 0.1;
+        game.speed = 8.0;
+        game.update(0.05, 1.0, 0.0);
+        assert!(game.fuel_leak());
     }
 
     #[test]
@@ -1628,6 +1873,12 @@ mod tests {
     fn tunnel_warning_collision_and_clearance() {
         let mut game = Game::with_seed(11);
         let tunnel = game.tunnel_near(800.0, 0.0).unwrap();
+        let mut clear_run = Game::with_seed(0);
+        assert!(!clear_run.tunnel_blocked(tunnel));
+        clear_run.train = tunnel.blockage() - 6.0;
+        clear_run.speed = 22.0;
+        clear_run.update(0.035, 1.0, 0.0);
+        assert!(clear_run.train > tunnel.blockage() - 5.65);
         game.train = tunnel.blockage() - 29.0;
         let early = game.tunnel_warning_interval().unwrap();
         game.wagons = vec![Wagon::Spotlight];

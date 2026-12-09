@@ -21,6 +21,18 @@ impl Tunnel {
     pub fn end(self) -> f32 { self.start + Self::LENGTH }
     pub fn blockage(self) -> f32 { self.start + 96.0 }
 
+    pub fn mountain_width(self, z: f32) -> f32 {
+        let ridge = (1.0 - ((z - self.start - 58.0) / 58.0).abs()).max(0.0);
+        10.0 + 14.0 * ridge
+    }
+
+    pub fn mountain_height(self, x: f32, z: f32) -> f32 {
+        let ridge = (1.0 - ((z - self.start - 58.0) / 58.0).abs()).max(0.0);
+        let slope = ((self.mountain_width(z) - x.abs()) / (self.mountain_width(z) - 5.35)).clamp(0.0, 1.0);
+        let rock = (0.73 * x + 0.28 * z - 0.28 * self.start).sin();
+        slope * (9.3 + ridge * (15.0 + 3.2 * rock) + 0.9 * (0.83 * x).cos())
+    }
+
     pub fn contains(self, x: f32, z: f32) -> bool {
         (self.start..self.end()).contains(&z) && x.abs() < Self::HALF_WIDTH
     }
@@ -154,18 +166,61 @@ impl Wagon {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Furniture { Table, Cupboard }
+pub enum Furniture { Table, Cupboard, Chair, Chest }
 
 impl Furniture {
-    pub const ALL: [Self; 2] = [Self::Table, Self::Cupboard];
+    pub const ALL: [Self; 4] = [Self::Table, Self::Cupboard, Self::Chair, Self::Chest];
 
-    pub fn code(self) -> u8 { if self == Self::Table { 0 } else { 1 } }
+    pub fn code(self) -> u8 { self as u8 }
 
     pub fn label(self) -> &'static str {
-        match self { Self::Table => "Стол", Self::Cupboard => "Шкаф" }
+        match self { Self::Table => "Стол", Self::Cupboard => "Шкаф", Self::Chair => "Стул", Self::Chest => "Сундук" }
     }
 
     pub fn recipe(self) -> (u32, u32) {
-        match self { Self::Table => (3, 1), Self::Cupboard => (5, 2) }
+        match self { Self::Table => (3, 1), Self::Cupboard => (5, 2), Self::Chair => (2, 0), Self::Chest => (3, 2) }
+    }
+
+    pub fn half_size(self) -> [f32; 3] {
+        match self {
+            Self::Table => [0.53, 0.435, 0.42],
+            Self::Cupboard => [0.40, 0.99, 0.57],
+            Self::Chair => [0.25, 0.47, 0.25],
+            Self::Chest => [0.28, 0.24, 0.34],
+        }
+    }
+
+    pub fn default_pose(self) -> FurniturePose {
+        let (x, z) = match self {
+            Self::Table => (-0.62, 1.85),
+            Self::Cupboard => (-0.73, -1.80),
+            Self::Chair => (0.72, 1.50),
+            Self::Chest => (-0.67, -0.74),
+        };
+        FurniturePose { center: [x, crate::game::DECK + self.half_size()[1], z], rotation: [0.0; 3] }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct FurniturePose {
+    pub center: [f32; 3],
+    pub rotation: [f32; 3],
+}
+
+impl FurniturePose {
+    pub fn axes(self) -> [[f32; 3]; 3] {
+        let [x, y, z] = self.rotation;
+        let (sx, cx) = x.sin_cos();
+        let (sy, cy) = y.sin_cos();
+        let (sz, cz) = z.sin_cos();
+        [[cy * cz, cy * sz, -sy],
+         [sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy],
+         [cx * sy * cz + sx * sz, cx * sy * sz - sx * cz, cx * cy]]
+    }
+
+    pub fn extent(self, furniture: Furniture) -> [f32; 3] {
+        let axes = self.axes();
+        let half = furniture.half_size();
+        std::array::from_fn(|axis| (0..3).map(|i| axes[i][axis].abs() * half[i]).sum())
     }
 }

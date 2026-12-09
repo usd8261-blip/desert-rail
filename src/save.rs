@@ -7,7 +7,9 @@ use std::{
 
 use super::{DAY_LENGTH, Game, HashMap, HashSet, Route, Wagon, Zombie};
 
-const HEADER: &[u8] = b"DESERT-RAIL\x05";
+const HEADER: &[u8] = b"DESERT-RAIL\x07";
+const FURNITURE_HEADER: &[u8] = b"DESERT-RAIL\x06";
+const COOLING_HEADER: &[u8] = b"DESERT-RAIL\x05";
 const TUNNEL_HEADER: &[u8] = b"DESERT-RAIL\x04";
 const SPARSE_HEADER: &[u8] = b"DESERT-RAIL\x03";
 const DENSE_HEADER: &[u8] = b"DESERT-RAIL\x02";
@@ -32,6 +34,9 @@ pub struct Slot {
 }
 
 impl Slot {
+    pub(crate) fn settings_path(&self) -> Option<PathBuf> {
+        self.file.as_ref().map(|file| file.with_extension("settings"))
+    }
     pub fn user() -> Self {
         Self {
             file: std::env::var_os("LOCALAPPDATA")
@@ -101,6 +106,22 @@ fn take<'a>(input: &mut &'a [u8], count: usize) -> io::Result<&'a [u8]> {
 trait Wire: Sized {
     fn write(&self, bytes: &mut Vec<u8>);
     fn read(bytes: &mut &[u8]) -> io::Result<Self>;
+}
+
+impl Wire for super::FurniturePose {
+    fn write(&self, bytes: &mut Vec<u8>) {
+        for value in self.center.into_iter().chain(self.rotation) { value.write(bytes); }
+    }
+
+    fn read(bytes: &mut &[u8]) -> io::Result<Self> {
+        let center = [f32::read(bytes)?, f32::read(bytes)?, f32::read(bytes)?];
+        let rotation = [f32::read(bytes)?, f32::read(bytes)?, f32::read(bytes)?];
+        if center.iter().any(|value| value.abs() > 5.0)
+            || rotation.iter().any(|value| !(0.0..=std::f32::consts::TAU).contains(value)) {
+            return Err(invalid());
+        }
+        Ok(Self { center, rotation })
+    }
 }
 
 macro_rules! numbers {
@@ -243,6 +264,9 @@ impl Game {
         self.dense_forks_through.write(&mut bytes);
         self.cleared_tunnels.write(&mut bytes);
         self.cooling_remaining.write(&mut bytes);
+        self.extra_furniture.write(&mut bytes);
+        self.furniture_poses.write(&mut bytes);
+        self.fuel_patch_remaining.write(&mut bytes);
         checksum(&bytes).write(&mut bytes);
         bytes
     }
@@ -278,7 +302,9 @@ impl Game {
         let dense = body.starts_with(DENSE_HEADER);
         let sparse = body.starts_with(SPARSE_HEADER);
         let header = if legacy { LEGACY_HEADER } else if dense { DENSE_HEADER } else if sparse { SPARSE_HEADER }
-            else if body.starts_with(TUNNEL_HEADER) { TUNNEL_HEADER } else { HEADER };
+            else if body.starts_with(TUNNEL_HEADER) { TUNNEL_HEADER }
+            else if body.starts_with(COOLING_HEADER) { COOLING_HEADER }
+            else if body.starts_with(FURNITURE_HEADER) { FURNITURE_HEADER } else { HEADER };
         let mut payload = body.strip_prefix(header).ok_or_else(invalid)?;
         if u32::read(&mut footer)? != checksum(body) { return Err(invalid()); }
         let mut game = Self::with_seed(0);
@@ -291,12 +317,20 @@ impl Game {
         } else {
             i64::read(&mut payload)?
         };
-        if header == HEADER || header == TUNNEL_HEADER {
+        if [HEADER, FURNITURE_HEADER, COOLING_HEADER, TUNNEL_HEADER].contains(&header) {
             game.cleared_tunnels = HashSet::read(&mut payload)?;
         }
-        if header == HEADER {
+        if [HEADER, FURNITURE_HEADER, COOLING_HEADER].contains(&header) {
             game.cooling_remaining = f32::read(&mut payload)?;
             if !(0.0..=super::COOLING_RANGE).contains(&game.cooling_remaining) { return Err(invalid()); }
+        }
+        if header == HEADER || header == FURNITURE_HEADER {
+            game.extra_furniture = HashMap::read(&mut payload)?;
+            game.furniture_poses = HashMap::read(&mut payload)?;
+        }
+        if header == HEADER {
+            game.fuel_patch_remaining = f32::read(&mut payload)?;
+            if !(0.0..=super::FUEL_PATCH_RANGE).contains(&game.fuel_patch_remaining) { return Err(invalid()); }
         }
         if !payload.is_empty() || game.dead() || game.aboard && game.mounted.is_some()
             || !(0.0..DAY_LENGTH).contains(&game.day_clock) || !(0.0..112.0).contains(&game.storm_clock)
@@ -356,15 +390,21 @@ mod tests {
         game.open_stations.insert(3);
         game.cleared_tunnels.insert(0);
         game.cooling_remaining = 320.0;
+        game.fuel_patch_remaining = 124.0;
         game.looted.insert(17);
         game.route_choices.insert(4, Route::Depot);
         game.furniture_stock = (2, 1);
         game.furniture_on_wagons.insert(1, 1 << Furniture::Cupboard.code());
+        let mut pose = Furniture::Cupboard.default_pose();
+        pose.rotation = [0.3, 0.5, 0.7];
+        game.furniture_poses.insert((1, Furniture::Cupboard.code()), pose);
+        game.extra_furniture.insert(Furniture::Chair.code(), 2);
         game.parked_horses.insert(3, (20.0, 675.0));
         let encoded = game.encode();
         let recovered = Game::decode(&encoded).unwrap();
         assert_eq!(recovered.cleared_tunnels, game.cleared_tunnels);
         assert_eq!(recovered.cooling_remaining, 320.0);
+        assert_eq!(recovered.fuel_patch_remaining, 124.0);
         let mut sparse = SPARSE_HEADER.to_vec();
         save_fields!(encode, game, &mut sparse);
         game.dense_forks_through.write(&mut sparse);
@@ -373,6 +413,8 @@ mod tests {
         assert_eq!((recovered.loot_seed, recovered.distance(), recovered.wood), (23, 3180, 17));
         assert_eq!(recovered.wagons, game.wagons);
         assert!(recovered.has_wagon_furniture(1, Furniture::Cupboard));
+        assert_eq!(recovered.furniture_pose(1, Furniture::Cupboard).rotation, pose.rotation);
+        assert_eq!(recovered.furniture_count(Furniture::Chair), 2);
         assert_eq!(recovered.furniture_stock, (2, 1));
         assert!(recovered.station_open(Fork::new(0, 3).station()));
         assert!(!recovered.has_loot(recovered.house(17)));

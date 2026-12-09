@@ -63,8 +63,11 @@ impl Dune {
 }
 
 pub fn height(origin: i64, dense_through: i64, x: f32, z: f32) -> f32 {
-    if x.abs() <= 14.0 { return 0.0; }
+    let rock = if x.abs() >= crate::route::Tunnel::HALF_WIDTH * 1.14 {
+        crate::route::Tunnel::near(origin, z, 0.0).map_or(0.0, |tunnel| tunnel.mountain_height(x, z))
+    } else { 0.0 };
+    if x.abs() <= 14.0 { return rock; }
     let segment = (z / 20.0).floor() as i32;
     (segment - 1..=segment + 2).map(|i| Dune::new(origin, dense_through, i, x.signum()).height(x, z))
-        .fold(0.0, f32::max)
+        .fold(rock, f32::max)
 }

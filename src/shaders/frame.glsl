@@ -11,6 +11,7 @@ layout(std140, set = 0, binding = 0) uniform Frame {
     vec4 weather;
     vec4 light_cycle;
     vec4 texture_origin;
+    vec4 graphics;
     vec4 houses[3];
 };
 

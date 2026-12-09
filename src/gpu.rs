@@ -280,11 +280,12 @@ struct Frame {
     weather: [f32; 4],
     light_cycle: [f32; 4],
     texture_origin: [f32; 4],
+    graphics: [f32; 4],
     houses: [[f32; 4]; 3],
 }
 
 impl Frame {
-    fn new(game: &Game, scene: &Scene, config: &vk::SurfaceConfiguration) -> Self {
+    fn new(game: &Game, scene: &Scene, config: &vk::SurfaceConfiguration, settings: crate::settings::Settings) -> Self {
         let [x, y, z] = scene.eye;
         let mut houses = [[10_000.0, 10_000.0, 0.0, 0.0]; 3];
         for (shadow, house) in houses.iter_mut().zip(game.houses_near(z, 270.0)) {
@@ -293,9 +294,9 @@ impl Frame {
         let spotlight = game.spotlight().map_or([0.0; 4], |(x,z)| [x,z,1.0,0.0]);
         let station_light = game.stations_near(z, 115.0).find(|&station| game.station_open(station))
             .map_or([0.0; 4], |station| [station.x,station.z,1.0,0.0]);
-        let tunnel = game.tunnel_near(z, 266.0).map_or([0.0; 4],
+        let tunnel = game.tunnel_near(z, settings.draw_distance()).map_or([0.0; 4],
             |tunnel| [tunnel.start, tunnel.end(), crate::route::Tunnel::HALF_WIDTH, 1.0]);
-        let lake = crate::route::Lake::near(game.origin(), z, 210.0).map_or([0.0; 4], |lake| {
+        let lake = crate::route::Lake::near(game.origin(), z, settings.draw_distance().min(210.0)).map_or([0.0; 4], |lake| {
             use crate::route::Lake;
             [Lake::X, lake.z, Lake::WIDTH, Lake::LENGTH]
         });
@@ -307,6 +308,8 @@ impl Frame {
             weather: [game.storm(), game.storm_clock, 0.0, 0.0],
             light_cycle: [game.darkness(), game.shot_flash * 11.1, (!game.aboard) as u8 as f32, game.day_clock],
             texture_origin: [game.origin().rem_euclid(65_536) as f32, 0.0, 0.0, 0.0],
+            graphics: [u8::from(settings.effects) as f32, u8::from(settings.shadows) as f32,
+                settings.draw_distance(), 0.0],
         }
     }
 }
@@ -387,6 +390,21 @@ impl Renderer {
     fn encode(&mut self, game: &Game, menu: &Ui, view: &vk::TextureView, encoder: &mut vk::CommandEncoder) {
         let size = extent(self.config.width, self.config.height);
         let mut scene = Scene::new(game, size.width, size.height, std::mem::take(&mut self.world_vertices));
+        if matches!(menu.page, Page::Title | Page::Intro) {
+            let intro = menu.page == Page::Intro;
+            let phase = (menu.intro_elapsed / crate::ui::INTRO_LENGTH).clamp(0.0, 1.0);
+            let bearing: f32 = if intro { 0.84 + phase * 2.26 } else { 1.04 };
+            let radius = if intro { 14.0 + phase * 4.0 } else { 16.0 };
+            let (side, forward) = bearing.sin_cos();
+            let x = game.train_x();
+            let yaw = (-side).atan2(-forward) - if intro { 0.0 } else { 0.35 };
+            let height = if intro { 3.2 + phase * 3.8 } else { 3.65 };
+            let pitch = (2.1_f32 - height).atan2(radius);
+            let (sin, cos) = yaw.sin_cos();
+            let (pitch_sin, pitch_cos) = pitch.sin_cos();
+            scene.eye = [x + side * radius, height, game.train + forward * radius];
+            scene.angles = [sin, cos, pitch_sin, pitch_cos];
+        }
         scene.vertices.clear();
 
         for [x,y] in [[-1.0,-1.0],[3.0,-1.0],[-1.0,3.0]] {
@@ -400,8 +418,8 @@ impl Renderer {
         for i in [0,1,2,0,2,3] {
             scene.vertices.push(DrawVertex::new(corners[i], [0.0,1.0,0.0], [205,151,96]));
         }
-        scenery(&mut scene, game);
-        let constants = Frame::new(game, &scene, &self.config);
+        scenery(&mut scene, game, menu.settings.draw_distance());
+        let constants = Frame::new(game, &scene, &self.config, menu.settings);
         self.world_vertices = scene.vertices;
         let bytes = bytemuck::cast_slice(&self.world_vertices);
         if bytes.len() as u64 > self.vertex_capacity {
@@ -417,7 +435,7 @@ impl Renderer {
             vk::ImageDataLayout { offset: 0, bytes_per_row: Some(size.width * 4), rows_per_image: Some(size.height) }, size,
         );
 
-        {
+        if menu.settings.shadows && game.darkness() < 0.98 {
             let mut shadows = encoder.begin_render_pass(&vk::RenderPassDescriptor {
                 label: Some("Sun shadow pass"), color_attachments: &[],
                 depth_stencil_attachment: Some(vk::RenderPassDepthStencilAttachment {
@@ -427,12 +445,10 @@ impl Renderer {
                 }),
                 timestamp_writes: None, occlusion_query_set: None,
             });
-            if game.darkness() < 0.98 {
-                shadows.set_pipeline(&self.program.shadow);
-                shadows.set_bind_group(0, &self.program.frame_group, &[]);
-                shadows.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-                shadows.draw(3..self.world_vertices.len() as u32, 0..1);
-            }
+            shadows.set_pipeline(&self.program.shadow);
+            shadows.set_bind_group(0, &self.program.frame_group, &[]);
+            shadows.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            shadows.draw(3..self.world_vertices.len() as u32, 0..1);
         }
 
         let mut pass = encoder.begin_render_pass(&vk::RenderPassDescriptor {
@@ -524,15 +540,25 @@ impl Renderer {
         let clear = self.sample(&game, &playing, &points)?;
         game.storm_clock = game.storm_eta() + 6.0;
         let storm = self.sample(&game, &playing, &points)?;
+        let mut basic = Ui::playing();
+        basic.settings.effects = false;
+        basic.settings.shadows = false;
+        basic.settings.distance = 0;
+        let basic_storm = self.sample(&game, &basic, &points)?;
         game.storm_clock = 0.0;
         game.day_clock = 106.0;
         let night = self.sample(&game, &playing, &points)?;
         let mut menu = Ui::playing();
         menu.open(Page::Title, &game);
         let title = self.sample(&game, &menu, &[((w as i32/13).clamp(20,98) as u32 + 12,h/2)])?[0];
+        menu.open(Page::Intro, &game);
+        let intro_points = [(w/2, 8), (w/2, h/2), (w*3/5, h*3/5)];
+        let intro_start = self.sample(&game, &menu, &intro_points)?;
+        menu.intro_elapsed = 6.0;
+        let intro_later = self.sample(&game, &menu, &intro_points)?;
         menu.open(Page::Craft, &game);
         let craft = self.sample(&game, &menu, &[((w-740.min(w-40))/2 + 12,h/2)])?[0];
-        let mut tunnel_game = Game::new();
+        let mut tunnel_game = Game::with_seed(11);
         let tunnel = tunnel_game.tunnel_near(800.0, 0.0).ok_or("Missing test tunnel")?;
         tunnel_game.aboard = false;
         tunnel_game.z = tunnel.blockage() - 28.0;
@@ -562,9 +588,10 @@ impl Renderer {
         if day[0][1] > 80 && day[1][0] > day[1][2] && night[0][0] + 30 < day[0][0]
             && turned != straight && storm != clear && close(aim, [255,242,211]) && close(title, [23,33,37]) && close(craft, [23,33,37])
             && brightness(&lit_tunnel) > brightness(&dark_tunnel) + 180
-            && water_animates
+            && water_animates && basic_storm != storm
+            && close(intro_start[0], [17,18,19]) && intro_start[1..] != intro_later[1..]
         {
-            Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, crosshair, title, crafting, tunnel spotlight and animated lake", self.adapter))
+            Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, HUD, title, intro, crafting, graphics settings, tunnel spotlight and animated lake", self.adapter))
         } else {
             Err(format!("Unexpected Vulkan frame: day {day:?}, night {night:?}, aim {aim:?}, title {title:?}, craft {craft:?}, dark tunnel {dark_tunnel:?}, lit tunnel {lit_tunnel:?}, lake {first_water:?} -> {next_water:?}"))
         }

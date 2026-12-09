@@ -1,6 +1,6 @@
 use crate::{DeleteObject, FillRect, Handle, Point, Rect, SelectObject, wide};
 use crate::terrain::{self, Dune, DUNE_COLUMNS, DUNE_ROWS};
-use crate::game::{Action, BENCH_X, BENCH_Z, DECK, Game, PUMP_PRICE, House, SiteKind, STEPS, Zombie, DAY_LENGTH, WAGON_LENGTH};
+use crate::game::{Action, BENCH_X, BENCH_Z, DECK, Game, PUMP_PRICE, House, SiteKind, STEPS, Zombie, DAY_LENGTH, SHELTER_ENTRY, TRAIN_WIDTH_SCALE, WAGON_LENGTH};
 
 use crate::route::{FORK_LENGTH, Lake, Route, Station, Tunnel, Wagon, Furniture};
 use crate::ui::{self, Page, Ui};
@@ -84,7 +84,8 @@ pub(crate) struct Scene {
     pub(crate) eye: Vertex,
     pub(crate) angles: [f32; 4],
     pub(crate) focal: f32,
-    track_transform: Option<(f32, f32, f32, f32)>,
+    track_transform: Option<(f32, f32, f32, f32, f32)>,
+    furniture_transform: Option<(Vertex, [Vertex; 3])>,
     emissive: bool,
     pub(crate) vertices: Vec<DrawVertex>,
 }
@@ -93,12 +94,12 @@ impl Scene {
     pub(crate) fn new(game: &Game, w: u32, h: u32, vertices: Vec<DrawVertex>) -> Self {
         let (sin, cos) = game.yaw.sin_cos();
         let (pitch_sin, pitch_cos) = game.pitch.sin_cos();
-        let eye = if game.aboard {
+        let eye = if let Some(eye) = game.edit_camera() { eye } else if game.aboard {
             let enclosure = game.tunnel_near(game.train, 16.0).map_or(0.0, |tunnel| {
                 ((game.train - tunnel.start + 16.0).min(tunnel.end() + 16.0 - game.train) / 9.0)
                     .clamp(0.0, 1.0)
             });
-            let radius = 16.0 - 8.0 * enclosure;
+            let radius = 18.0 - 10.0 * enclosure;
             let x = game.train_x() - sin * pitch_cos * radius;
             let y = 3.0 - pitch_sin * radius;
             let z = game.train - cos * pitch_cos * radius;
@@ -110,17 +111,28 @@ impl Scene {
         Self {
             eye, angles: [sin, cos, pitch_sin, pitch_cos],
             focal: (h as f32 * 0.83).min(w as f32 * 0.95),
-            track_transform: None, emissive: false, vertices,
+            track_transform: None, furniture_transform: None, emissive: false, vertices,
         }
     }
 
-    fn on_track(&mut self, x: f32, z: f32, yaw: f32, draw: impl FnOnce(&mut Scene)) {
+    fn with_furniture(&mut self, pose: crate::route::FurniturePose, draw: impl FnOnce(&mut Scene)) {
+        let eye = self.eye;
+        let axes = pose.axes();
+        let delta: Vertex = std::array::from_fn(|i| eye[i] - pose.center[i]);
+        self.eye = axes.map(|axis| (0..3).map(|i| delta[i] * axis[i]).sum());
+        self.furniture_transform = Some((pose.center, axes));
+        draw(self);
+        self.furniture_transform = None;
+        self.eye = eye;
+    }
+
+    fn on_track(&mut self, x: f32, z: f32, yaw: f32, width_scale: f32, draw: impl FnOnce(&mut Scene)) {
         let eye = self.eye;
         let (sin, cos) = yaw.sin_cos();
         let dx = eye[0] - x;
         let dz = eye[2] - z;
-        self.eye = [dx*cos - dz*sin, eye[1], dx*sin + dz*cos];
-        self.track_transform = Some((x,z,sin,cos));
+        self.eye = [(dx*cos - dz*sin) / width_scale, eye[1], dx*sin + dz*cos];
+        self.track_transform = Some((x,z,sin,cos,width_scale));
         draw(self);
         self.track_transform = None;
         self.eye = eye;
@@ -133,13 +145,23 @@ impl Scene {
         if (0..3).map(|i| normal[i] * (self.eye[i] - vertices[0][i])).sum::<f32>() < 0.0 {
             normal = normal.map(|value| -value);
         }
-        let transform = |[x, y, z]: Vertex| match self.track_transform {
-            Some((cx, cz, sin, cos)) => [cx + x*cos + z*sin, y, cz - x*sin + z*cos],
-            None => [x, y, z],
+        let rotate = |axes: [Vertex; 3], local: Vertex| -> Vertex {
+            std::array::from_fn(|axis| (0..3).map(|i| axes[i][axis] * local[i]).sum())
         };
-        if let Some((_, _, sin, cos)) = self.track_transform {
+        let transform = |local: Vertex| {
+            let [x, y, z] = if let Some((center, axes)) = self.furniture_transform {
+                let rotated = rotate(axes, local);
+                std::array::from_fn(|axis| center[axis] + rotated[axis])
+            } else { local };
+            match self.track_transform {
+                Some((cx, cz, sin, cos, width)) => [cx + x*width*cos + z*sin, y, cz - x*width*sin + z*cos],
+                None => [x, y, z],
+            }
+        };
+        if let Some((_, axes)) = self.furniture_transform { normal = rotate(axes, normal); }
+        if let Some((_, _, sin, cos, width)) = self.track_transform {
             let [x, y, z] = normal;
-            normal = [x*cos + z*sin, y, -x*sin + z*cos];
+            normal = [x/width*cos + z*sin, y, -x/width*sin + z*cos];
         }
         for edge in 1..vertices.len()-1 {
             let triangle = [vertices[0], vertices[edge], vertices[edge+1]].map(transform);
@@ -215,6 +237,38 @@ fn draw_tunnel(scene: &mut Scene, tunnel: Tunnel, blocked: bool) {
     let profile = [(-w, -0.5), (-w, 3.75), (-3.82, 5.10), (-2.15, 6.05),
         (0.0, 6.45), (2.15, 6.05), (3.82, 5.10), (w, 3.75), (w, -0.5)];
     let outer = |(x, y): (f32, f32)| (x * 1.14, y + 0.62 * f32::from(y > 0.0));
+    let rock_vertex = |x, z| [x, tunnel.mountain_height(x, z), z];
+    let rock_light = [157, 116, 84];
+    let rock_dark = [134, 97, 74];
+    let slices = |z| {
+        let width = tunnel.mountain_width(z);
+        [-width, -(width + 5.35) * 0.5, -5.35, -4.35, -2.45, 0.0,
+            2.45, 4.35, 5.35, (width + 5.35) * 0.5, width]
+    };
+    for row in 0..26 {
+        let z = tunnel.start + row as f32 * 6.0;
+        let a = slices(z);
+        let b = slices(z + 6.0);
+        for column in 0..a.len() - 1 {
+            let left = rock_vertex(a[column], z);
+            let right = rock_vertex(a[column + 1], z);
+            let rear_left = rock_vertex(b[column], z + 6.0);
+            let rear_right = rock_vertex(b[column + 1], z + 6.0);
+            let shade = ((row * 7 + column * 13) % 18) as u8;
+            scene.face(&[left, right, rear_right], rock_light.map(|channel| channel + shade));
+            scene.face(&[left, rear_right, rear_left], rock_dark.map(|channel| channel + shade));
+        }
+    }
+    for z in [tunnel.start, tunnel.end()] {
+        let width = tunnel.mountain_width(z);
+        for side in [-1.0, 1.0] {
+            let shoulder = outer((w * side, 3.75));
+            let flank = (shoulder.0 + side * width) * 0.5;
+            scene.face(&[[shoulder.0, -0.02, z], rock_vertex(shoulder.0, z),
+                rock_vertex(flank, z), [flank, -0.02, z]], rock_dark);
+            scene.face(&[[flank, -0.02, z], rock_vertex(flank, z), [width * side, -0.02, z]], rock_light);
+        }
+    }
     let band = |scene: &mut Scene, a: (f32, f32), b: (f32, f32), start, end, color| {
         scene.face(&[[a.0, a.1, start], [b.0, b.1, start],
             [b.0, b.1, end], [a.0, a.1, end]], color);
@@ -225,6 +279,10 @@ fn draw_tunnel(scene: &mut Scene, tunnel: Tunnel, blocked: bool) {
         band(scene, c, d, tunnel.start, tunnel.end(), [116, 95, 78]);
         for z in [tunnel.start, tunnel.end()] {
             scene.face(&[[a.0, a.1, z], [b.0, b.1, z], [d.0, d.1, z], [c.0, c.1, z]], [130, 112, 93]);
+            if c.0 != d.0 {
+                scene.face(&[[c.0, c.1, z], [d.0, d.1, z],
+                    rock_vertex(d.0, z), rock_vertex(c.0, z)], rock_light);
+            }
         }
         for section in 0..13 {
             let z = tunnel.start + section as f32 * 12.0;
@@ -267,8 +325,8 @@ fn draw_tunnel(scene: &mut Scene, tunnel: Tunnel, blocked: bool) {
             scene.face(&[[x-w*0.14, 0.0, z+dz+0.76], [x+w*0.21, h, z+dz],
                 [x+w*0.48, 0.0, z+dz+0.38]], color);
         }
-        scene.on_track(0.0, z, 0.33, |scene| scene.block([0.0, 0.30, -0.35], [3.15, 0.25, 0.29], [95, 66, 45]));
-        scene.on_track(0.0, z, -0.29, |scene| scene.block([-0.16, 0.72, 0.44], [2.53, 0.23, 0.22], [107, 75, 52]));
+        scene.on_track(0.0, z, 0.33, TRAIN_WIDTH_SCALE, |scene| scene.block([0.0, 0.30, -0.35], [3.15, 0.25, 0.29], [95, 66, 45]));
+        scene.on_track(0.0, z, -0.29, TRAIN_WIDTH_SCALE, |scene| scene.block([-0.16, 0.72, 0.44], [2.53, 0.23, 0.22], [107, 75, 52]));
     }
 }
 
@@ -300,11 +358,12 @@ fn draw_lake(scene: &mut Scene, lake: Lake) {
     scene.block([-3.8, 1.1, lake.z], [0.12, 0.45, 0.83], [83, 121, 105]);
 }
 
-pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
+pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
     let at = scene.eye[2];
     let section = (at / 4.0).floor() as i32;
-    let forks: Vec<_> = game.forks_near(at, 290.0).collect();
-    for i in section - 34..section + 67 {
+    let forks: Vec<_> = game.forks_near(at, distance + 20.0).collect();
+    let sections = (distance / 4.0).ceil() as i32;
+    for i in section - sections / 2..section + sections {
         let z = i as f32 * 4.0;
         let start = z - 2.0;
         let end = z + 2.0;
@@ -328,13 +387,13 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
         let indicator = match game.chosen_route(fork) { Route::Water => [108,190,204], Route::Depot => GOLD };
         scene.block([-3.0,1.45,fork.start-7.09], [0.90,0.17,0.08], indicator);
     }
-    for station in game.stations_near(at, 260.0) {
+    for station in game.stations_near(at, distance.min(260.0)) {
         draw_station(scene, station, game.station_open(station), game.station_has_cache(station));
     }
-    if let Some(tunnel) = game.tunnel_near(at, 266.0) {
+    if let Some(tunnel) = game.tunnel_near(at, distance) {
         draw_tunnel(scene, tunnel, game.tunnel_blocked(tunnel));
     }
-    if let Some(lake) = Lake::near(game.origin(), at, 210.0) {
+    if let Some(lake) = Lake::near(game.origin(), at, distance.min(210.0)) {
         draw_lake(scene, lake);
     }
 
@@ -342,7 +401,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
         for side in [-1.0, 1.0] {
             let dune = Dune::new(game.origin(), game.dense_forks_through, i, side);
             let (x, z) = (dune.x, dune.z);
-            if (z - at).abs() > 200.0 { continue; }
+            if (z - at).abs() > distance.min(200.0) { continue; }
             for row in 0..DUNE_ROWS {
                 for column in 0..DUNE_COLUMNS {
                     let a = dune.vertex(column, row);
@@ -367,7 +426,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
             }
         }
     }
-    for house in game.houses_near(at, 270.0) {
+    for house in game.houses_near(at, distance) {
         let (x, z) = (house.x, house.z);
         match house.kind() {
             SiteKind::WaterTower => {
@@ -492,19 +551,18 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game) {
         draw_horse(scene, game.x, game.y, game.z, game.yaw, game.horse_stride);
     }
     for zombie in &game.zombies { draw_zombie(scene, zombie); }
-    for (z, wagon, index) in game.wagon_centers(at, 220.0) {
-        scene.on_track(game.track_x(z), z, game.track_yaw(z), |scene| {
+    for (z, wagon, index) in game.wagon_centers(at, distance.min(220.0)) {
+        scene.on_track(game.track_x(z), z, game.track_yaw(z), TRAIN_WIDTH_SCALE, |scene| {
             draw_wagon(scene, wagon, game.spotlight_on);
-            if game.has_wagon_furniture(index, Furniture::Table) {
-                furniture_table(scene, -0.62, DECK, 1.85, 0.53, 0.42);
-            }
-            if game.has_wagon_furniture(index, Furniture::Cupboard) {
-                furniture_cupboard(scene, -0.73, DECK, -1.80, 0.38, 0.48);
+            for furniture in Furniture::ALL.into_iter().filter(|&item| game.has_wagon_furniture(index, item)) {
+                let pose = game.furniture_edit.filter(|&(at, item, _)| at == index && item == furniture)
+                    .map_or_else(|| game.furniture_pose(index, furniture), |(_, _, pose)| pose);
+                scene.with_furniture(pose, |scene| draw_placeable(scene, furniture));
             }
         });
     }
-    scene.on_track(game.train_x(), game.train, game.track_yaw(game.train), draw_locomotive);
-    if !game.aboard && !game.dead() { draw_weapon(scene, game); }
+    scene.on_track(game.train_x(), game.train, game.track_yaw(game.train), TRAIN_WIDTH_SCALE, draw_locomotive);
+    if !game.aboard && !game.dead() && game.furniture_edit.is_none() { draw_weapon(scene, game); }
 }
 
 fn draw_locomotive(scene: &mut Scene) {
@@ -606,7 +664,7 @@ fn draw_locomotive(scene: &mut Scene) {
 
 fn draw_track(scene: &mut Scene, a: f32, b: f32, z: f32, nearby: bool, height: f32) {
     let strip = |scene: &mut Scene, offset: f32, width: f32, y: f32, color| {
-        let half = width * 0.5;
+        let half = width * 0.5 * TRAIN_WIDTH_SCALE;
         scene.face(&[[a+offset-half,y,z],[b+offset-half,y,z+4.0],
             [b+offset+half,y,z+4.0],[a+offset+half,y,z]], color);
     };
@@ -616,14 +674,14 @@ fn draw_track(scene: &mut Scene, a: f32, b: f32, z: f32, nearby: bool, height: f
         let x = a + (b-a) * step / 4.0;
         if nearby {
             Model::new(scene, [x,height,z+step], yaw, 0.0)
-                .part([0.0,0.02,0.0], [3.34,0.089,0.27], [106,73,55]);
+                .part([0.0,0.02,0.0], [3.34 * TRAIN_WIDTH_SCALE,0.089,0.27], [106,73,55]);
         } else {
-            scene.flat(x, 0.045+height, z+step, 3.34, 0.26, [88,59,49]);
+            scene.flat(x, 0.045+height, z+step, 3.34 * TRAIN_WIDTH_SCALE, 0.26, [88,59,49]);
         }
     }
-    for x in [-1.12, 1.12] {
+    for x in [-1.12 * TRAIN_WIDTH_SCALE, 1.12 * TRAIN_WIDTH_SCALE] {
         if nearby {
-            for edge in [-0.059, 0.059] {
+            for edge in [-0.059 * TRAIN_WIDTH_SCALE, 0.059 * TRAIN_WIDTH_SCALE] {
                 let y = 0.255 + height;
                 scene.face(&[[a+x+edge,0.12+height,z],[b+x+edge,0.12+height,z+4.0],
                     [b+x+edge,y,z+4.0],[a+x+edge,y,z]], [98,100,95]);
@@ -759,6 +817,30 @@ fn furniture_cupboard(scene: &mut Scene, x: f32, y: f32, z: f32, w: f32, d: f32)
     }
 }
 
+fn draw_placeable(scene: &mut Scene, furniture: Furniture) {
+    let y = -furniture.half_size()[1];
+    match furniture {
+        Furniture::Table => furniture_table(scene, 0.0, y, 0.0, 0.53, 0.42),
+        Furniture::Cupboard => furniture_cupboard(scene, 0.0, y, 0.0, 0.38, 0.48),
+        Furniture::Chair => {
+            for x in [-0.18, 0.18] {
+                scene.block([x,y,0.17], [0.09,0.46,0.09], [103,70,44]);
+                scene.block([x,y,-0.17], [0.09,0.90,0.09], [103,70,44]);
+            }
+            scene.block([0.0,y+0.44,0.0], [0.50,0.085,0.48], [160,115,73]);
+            scene.block([0.0,y+0.70,-0.18], [0.48,0.19,0.09], [151,105,66]);
+        }
+        Furniture::Chest => {
+            scene.block([0.0,y,0.0], [0.54,0.39,0.65], [121,84,54]);
+            scene.block([0.0,y+0.39,0.0], [0.56,0.09,0.67], [161,116,75]);
+            for x in [-0.18, 0.18] {
+                scene.block([x,y+0.05,0.329], [0.07,0.37,0.022], [82,86,80]);
+            }
+            scene.block([0.0,y+0.26,0.333], [0.12,0.15,0.021], GOLD);
+        }
+    }
+}
+
 fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
     let z = 0.0;
     for x in [-1.2, 1.2] {
@@ -792,29 +874,47 @@ fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
         }
         Wagon::Shelter | Wagon::Cargo => {
             let cargo = kind == Wagon::Cargo;
+            let extra_headroom = if cargo { 0.0 } else { 0.45 };
+            let entry = if cargo { 0.62 } else { SHELTER_ENTRY };
             let wall = if cargo { [147,97,57] } else { [84,123,111] };
             let edge = if cargo { [115,78,50] } else { [55,91,85] };
             for x in [-1.30, 1.30] {
-                for z in [-1.73, 1.73] {
-                    scene.block([x,DECK,z], [0.17,2.18,2.21], wall);
+                for side in [-1.0, 1.0] {
+                    let z = side * (entry + 2.84) * 0.5;
+                    let length = 2.84 - entry;
+                    if cargo {
+                        scene.block([x,DECK,z], [0.17,2.18,length], wall);
+                    } else {
+                        scene.block([x,DECK,z], [0.17,1.10,length], wall);
+                        scene.block([x,2.94,z], [0.17,0.80,length], wall);
+                        for offset in [-1.0, 1.0] {
+                            scene.block([x,2.21,z + offset * (length * 0.5 - 0.19)], [0.17,0.73,0.38], wall);
+                            scene.block([x,2.19,z + offset * 0.54], [0.225,0.77,0.09], edge);
+                        }
+                        for y in [2.18, 2.91] {
+                            scene.block([x,y,z], [0.23,0.08,1.16], [162,136,95]);
+                        }
+                        scene.block([x,2.22,z], [0.20,0.70,0.065], edge);
+                    }
                 }
                 if x < 0.0 {
-                    scene.block([x,DECK,0.0], [0.17,2.18,1.25], wall);
+                    scene.block([x,DECK,0.0], [0.17,2.18 + extra_headroom,entry*2.0], wall);
                 } else {
-                    scene.block([x,2.97,0.0], [0.18,0.31,1.25], edge);
+                    scene.block([x,3.0,0.0], [0.19,0.28 + extra_headroom,entry*2.0], edge);
                 }
-                for z in [-2.84, -0.61, 0.61, 2.84] {
-                    scene.block([x*1.02,DECK,z], [0.18,2.20,0.13], edge);
+                for z in [-2.84, -entry - 0.04, entry + 0.04, 2.84] {
+                    scene.block([x*1.02,DECK,z], [0.18,2.20 + extra_headroom,0.13], edge);
                 }
                 for z in [-1.7, 1.7] {
+                    if !cargo { continue; }
                     scene.block([x*1.07,2.48,z], [0.025,0.12,1.49], edge);
                 }
             }
             let roof = [76,87,83];
-            Model::new(scene, [0.0,0.0,0.0], 0.0, 0.0).part([0.0,3.29,0.0], [2.91,0.18,5.84], roof);
-            scene.block([0.0,3.47,0.0], [2.39,0.085,5.76], [101,112,101]);
+            Model::new(scene, [0.0,0.0,0.0], 0.0, 0.0).part([0.0,3.29 + extra_headroom,0.0], [2.91,0.18,5.84], roof);
+            scene.block([0.0,3.47 + extra_headroom,0.0], [2.39,0.085,5.76], [101,112,101]);
             for (x,height) in [(2.62,0.28), (2.14,0.56), (1.66,0.84)] {
-                scene.block([x,height-0.085,0.0], [0.48,0.085,1.24], GOLD);
+                scene.block([x,height-0.085,0.0], [0.48,0.085,entry*2.0], GOLD);
             }
             if cargo {
                 for z in [-2.24, 2.24] {
@@ -823,6 +923,23 @@ fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
                     scene.block([0.63,1.69,z], [0.84,0.38,0.70], [125,84,53]);
                     scene.block([-0.54,1.69,z], [0.82,0.43,0.67], [104,90,66]);
                 }
+            } else {
+                for z in [-2.81, 2.81] {
+                    scene.block([0.0,DECK,z], [2.58,2.62,0.17], wall);
+                    scene.block([0.0,DECK+0.69,z], [2.52,0.10,0.19], edge);
+                }
+                for side in [-1.0, 1.0] {
+                    for (x, y) in [(1.52, 0.82), (2.74, 0.24)] {
+                        scene.block([x,y,side*0.88], [0.10,0.94,0.11], edge);
+                    }
+                    let z = side * 0.88;
+                    scene.face(&[[1.48,1.67,z], [2.78,1.08,z], [2.78,1.17,z], [1.48,1.76,z]], edge);
+                }
+                for z in [-2.41, -0.91] {
+                    scene.block([0.75,DECK,z], [0.60,0.26,0.12], [96,72,48]);
+                }
+                scene.block([0.75,DECK+0.26,-1.66], [0.67,0.12,1.74], [162,136,92]);
+                scene.block([0.75,DECK+0.38,-2.28], [0.49,0.11,0.37], [207,188,144]);
             }
         }
         Wagon::Workshop => {
@@ -933,19 +1050,36 @@ fn draw_zombie(scene: &mut Scene, zombie: &Zombie) {
 
 fn draw_weapon(scene: &mut Scene, game: &Game) {
     let mut model = Model::new(scene, [game.x,game.eye_height(),game.z], game.yaw, game.pitch);
-    let mut part = |[x,y,z]: Vertex, size, color| model.part([x,y-0.07,z+0.12], size, color);
-    let kick = game.shot_flash * 0.60;
-    let metal = [85,101,108];
-    let wood = [124,80,54];
-    part([0.35,-0.41,0.46-kick], [0.18,0.19,0.43], wood);
-    part([0.35,-0.25,0.58-kick], [0.22,0.16,0.50], metal);
-    part([0.35,-0.21,0.92-kick], [0.075,0.08,0.37], [61,76,80]);
-    part([0.35,-0.23,1.09-kick], [0.107,0.105,0.09], metal);
-    part([0.35,-0.09,0.48-kick], [0.060,0.028,0.061], GOLD);
-    part([0.35,-0.42,0.70-kick], [0.13,0.20,0.14], metal);
+    let kick = (game.shot_flash / 0.09).clamp(0.0, 1.0).powi(2);
+    let origin = |[x, y, z]: Vertex| [x + 0.30, y + z * kick * 0.14, z - kick * 0.11];
+    let steel = [49, 61, 64];
+    let walnut = [114, 72, 43];
+    let casing = [158, 111, 63];
+    for (from, to, start, end, color) in [
+        ([0.0,-0.27,0.68], [0.0,-0.27,1.40], [0.094,0.094], [0.060,0.060], steel),
+        ([0.0,-0.34,0.71], [0.0,-0.34,1.21], [0.075,0.069], [0.064,0.061], [58,72,73]),
+        ([0.0,-0.39,0.28], [0.0,-0.32,0.52], [0.17,0.19], [0.12,0.15], walnut),
+        ([0.0,-0.36,0.75], [0.0,-0.36,1.08], [0.125,0.115], [0.102,0.092], walnut),
+        ([-0.26,-0.62,0.57], [-0.034,-0.42,0.95], [0.18,0.17], [0.090,0.090], [84,92,69]),
+        ([0.17,-0.61,0.28], [0.055,-0.40,0.52], [0.15,0.14], [0.10,0.11], [85,90,68]),
+    ] {
+        model.limb(origin(from), origin(to), start, end, color);
+    }
+    let mut part = |at, size, color| model.part(origin(at), size, color);
+    part([0.0,-0.38,0.60], [0.13,0.146,0.29], steel);
+    part([0.067,-0.344,0.61], [0.018,0.083,0.21], [111,122,116]);
+    part([0.079,-0.319,0.57], [0.018,0.030,0.032], casing);
+    part([0.0,-0.385,1.10], [0.135,0.13,0.055], steel);
+    part([0.0,-0.222,0.76], [0.083,0.035,0.054], steel);
+    for x in [-0.028, 0.028] { part([x,-0.191,0.76], [0.017,0.022,0.029], steel); }
+    part([0.0,-0.238,1.34], [0.021,0.045,0.030], [150,132,90]);
+    part([0.0,-0.455,0.59], [0.084,0.027,0.22], steel);
+    part([0.0,-0.445,0.69], [0.082,0.073,0.022], steel);
+    part([0.0,-0.433,0.50], [0.077,0.066,0.025], steel);
+    part([-0.015,-0.43,0.96], [0.13,0.081,0.11], [112,95,71]);
     if game.shot_flash > 0.0 {
-        part([0.35,-0.24,1.18], [0.19,0.19,0.18], [255,201,88]);
-        part([0.35,-0.19,1.27], [0.085,0.085,0.18], WHITE);
+        part([0.0,-0.30,1.47], [0.14 * kick,0.14 * kick,0.28 * kick], [255,181,70]);
+        part([0.0,-0.285,1.54], [0.065 * kick,0.065 * kick,0.23 * kick], WHITE);
     }
 }
 
@@ -985,62 +1119,70 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         return;
     }
 
-    rect(dc, 16, 16, 238, 237, INK);
-    rect(dc, 16, 16, 3, 79, GOLD);
-    label(dc, 29, 22, 16, WHITE, &format!("{:.2} км   ·   {:.0} км/ч",
-        game.distance() as f64 / 1000.0, game.speed * 3.6));
-    label(dc, 29, 49, 16, GOLD, &format!("Топливо  {:.1} л", game.fuel));
-    rect(dc, 29, 73, 211, 4, [68,67,61]);
-    let fuel_width = (211.0 * (game.fuel / 28.0).clamp(0.0, 1.0)) as i32;
-    rect(dc, 29, 73, fuel_width, 4, GOLD);
-    rect(dc, 29, 89, 211, 1, [68,67,61]);
-
+    let panel_edge = [74, 94, 90];
+    let dim = [175, 193, 184];
+    let vitals_width = 192.min((w - 24).max(1));
+    rect(dc, 16, 16, vitals_width, 132, INK);
+    rect(dc, 16, 16, vitals_width, 2, panel_edge);
     for (row, name, value, color) in [
-        (0, "Сытость", game.hunger, [228,164,99]),
-        (1, "Жажда", game.thirst, [119,192,209]),
-        (2, "Здоровье", game.health, [212,116,100]),
+        (0, "Здоровье", game.health, [225,128,112]),
+        (1, "Сытость", game.hunger, [233,176,107]),
+        (2, "Вода", game.thirst, [129,201,211]),
     ] {
-        let y = 96 + row * 20;
-        label(dc, 29, y, 14, WHITE, name);
-        rect(dc, 111, y + 7, 129, 5, [68,67,61]);
-        rect(dc, 111, y + 7, (value * 1.29) as i32, 5, color);
+        let y = 25 + row * 21;
+        label(dc, 27, y, 14, dim, name);
+        rect(dc, 101, y + 6, 94, 5, [64,73,71]);
+        rect(dc, 101, y + 6, (value * 0.94) as i32, 5, color);
     }
-    label(dc, 29, 158, 14, [173,185,173], &format!("1  Еда ×{}    2  Вода ×{}", game.food, game.water));
-    rect(dc, 29, 180, 211, 1, [68,67,61]);
-    label(dc, 29, 185, 14, WHITE, &format!("Доски {}  ·  Металлолом {}", game.wood, game.metal));
-    label(dc, 29, 205, 14, WHITE, &format!("Канистры {}  ·  Вагоны {}", game.cans, game.wagons.len()));
+    rect(dc, 27, 88, 169, 1, panel_edge);
+    label(dc, 27, 95, 14, WHITE, &format!("1  Еда {}    2  Вода {}", game.food, game.water));
+    label(dc, 27, 120, 13, dim, &format!("Доски {}    Металл {}", game.wood, game.metal));
     let condition = if game.fuel_leak() && game.engine_fault().is_some() {
         format!("Поезд {:.0}% · Перегрев, течь", game.condition)
     } else if game.fuel_leak() {
         format!("Поезд {:.0}% · Течь", game.condition)
     } else if let Some(fault) = game.engine_fault() {
         format!("Поезд {:.0}% · {fault}", game.condition)
+    } else if game.fuel_patch_remaining > 0.0 {
+        format!("Заплатка · {:.0} м", game.fuel_patch_remaining.ceil())
     } else if game.cooling_remaining > 0.0 {
         format!("Охлаждение · {:.0} м", game.cooling_remaining.ceil())
     } else if game.reserve_water > 0 {
         format!("Поезд {:.0}%  ·  В цистерне {}", game.condition, game.reserve_water)
     } else { format!("Поезд {:.0}%", game.condition) };
-    label(dc, 29, 225, 14, if game.engine_fault().is_some() || game.fuel_leak() { GOLD } else { [173,185,173] }, &condition);
+    let dash_x = (w - 254).max(16);
+    let dash_y = (h - 195).max(156);
+    rect(dc, dash_x, dash_y, 238, 137, INK);
+    rect(dc, dash_x, dash_y, 238, 2, GOLD);
+    label(dc, dash_x + 12, dash_y + 7, 31, WHITE, &format!("{:.0}", game.speed * 3.6));
+    label(dc, dash_x + 12, dash_y + 43, 13, dim, "КМ/Ч");
+    label(dc, dash_x + 110, dash_y + 13, 17, WHITE, &format!("{:.2} км", game.distance() as f64 / 1000.0));
+    label(dc, dash_x + 110, dash_y + 39, 15, GOLD, &format!("Топливо {:.1} л", game.fuel));
+    rect(dc, dash_x + 12, dash_y + 64, 214, 4, [64,73,71]);
+    rect(dc, dash_x + 12, dash_y + 64, (214.0 * (game.fuel / 28.0).clamp(0.0, 1.0)) as i32, 4, GOLD);
+    label(dc, dash_x + 12, dash_y + 77, 14, if game.engine_fault().is_some() || game.fuel_leak() { GOLD } else { WHITE }, &condition);
+    label(dc, dash_x + 12, dash_y + 109, 13, dim, &format!("Канистры {}    Вагоны {}", game.cans, game.wagons.len()));
 
     if let Some(house) = game.next_house() {
-        rect(dc, 16, 261, 238, 50, INK);
+        rect(dc, 16, 160, 192, 51, INK);
         let side = if house.x > 0.0 { "справа" } else { "слева" };
         let distance = house.z - game.train;
         let hint = if distance.abs() < 8.0 { format!("Рядом, {side}") } else {
             format!("{side} · {:.0} м {}", distance.abs(), if distance < 0.0 { "назад" } else { "" })
         };
-        label(dc, 29, 265, 16, WHITE, house.kind().label());
-        label(dc, 29, 286, 14, [173,185,173], &hint);
+        label(dc, 27, 165, 15, WHITE, house.kind().label());
+        label(dc, 27, 187, 14, dim, &hint);
     }
 
     let meter_x = (w - 274).max(16);
-    rect(dc, meter_x, 16, 258, 58, INK);
+    rect(dc, meter_x, 16, 258, 49, INK);
+    rect(dc, meter_x, 16, 258, 2, panel_edge);
     let minutes = (360 + (game.day_clock / DAY_LENGTH * 1440.0) as u32) % 1440;
     let phase = if game.is_night() { "Ночь" } else if game.darkness() == 0.0 { "День" }
         else if game.day_clock > 120.0 { "Рассвет" } else { "Сумерки" };
     label(dc, meter_x + 13, 20, 17, WHITE,
         &format!("{phase} {}  ·  {:02}:{:02}", game.day, minutes / 60, minutes % 60));
-    label(dc, meter_x + 13, 45, 16, GOLD, &format!("ЛКМ  ·  Патроны {}", game.ammo));
+    label(dc, meter_x + 13, 43, 13, dim, &format!("Патроны {}", game.ammo));
     if game.hurt_flash > 0.0 {
         let red = [189,73,55];
         rect(dc, 0, 0, w, 4, red);
@@ -1066,12 +1208,21 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     }
 
 
-    let help = if game.aboard { "W  тяга     S  тормоз     E  выйти     T  радио     Мышь  обзор" }
-        else if game.mounted.is_some() { "WASD  верхом     E  спешиться     Мышь  обзор" }
-        else { "WASD  ходьба     Space  прыжок     E  действие     Мышь  обзор" };
-    rect(dc, 16, h - 53, w.saturating_sub(32), 37, INK);
-    label(dc, 28, h - 47, 17, WHITE, help);
-    if w >= 800 { label(dc, w - 226, h - 47, 17, WHITE, "Esc  меню и сохранение"); }
+    let controls = if game.aboard { [("W", "Тяга"), ("S", "Тормоз"), ("E", "Выйти"), ("T", "Радио")] }
+        else if game.mounted.is_some() { [("WASD", "Верхом"), ("E", "Спешиться"), ("ЛКМ", "Огонь"), ("Esc", "Меню")] }
+        else { [("WASD", "Ходьба"), ("Пробел", "Прыжок"), ("E", "Действие"), ("ЛКМ", "Огонь")] };
+    let mut control_x = 16;
+    for (key, action) in controls {
+        let key_width = label_width(dc, 13, key) + 13;
+        let chip_width = key_width + label_width(dc, 13, action) + 15;
+        if control_x + chip_width > w - 16 { break; }
+        rect(dc, control_x, h - 40, chip_width, 25, INK);
+        rect(dc, control_x, h - 40, key_width, 25, [49,61,59]);
+        label(dc, control_x + 6, h - 36, 13, GOLD, key);
+        label(dc, control_x + key_width + 7, h - 36, 13, WHITE, action);
+        control_x += chip_width + 6;
+    }
+    if w >= 630 { label(dc, w - 100, h - 35, 14, WHITE, "Esc · Меню"); }
 
     if w >= 570 && game.radio_time > 0.0 {
         rect(dc, meter_x, next_panel_y, 258, 76, INK);
@@ -1104,8 +1255,7 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         Some(Action::Drive) => "E — к управлению поездом",
         Some(Action::Craft) => "E — открыть чертежи верстака",
         Some(Action::PlaceFurniture(_)) => "E — обставить вагон",
-        Some(Action::FindFurniture(_, Furniture::Table)) => "E — забрать стол",
-        Some(Action::FindFurniture(_, Furniture::Cupboard)) => "E — забрать шкаф",
+        Some(Action::FindFurniture(_, _)) => "E — забрать мебель",
         Some(Action::WagonService(Wagon::Water)) => "E — наполнить флягу из цистерны",
         Some(Action::WagonService(Wagon::Workshop)) => "E — отремонтировать поезд за 2 металлолома",
         Some(Action::WagonService(Wagon::Spotlight)) if game.spotlight_on => "E — выключить прожектор",
@@ -1121,6 +1271,7 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         Some(Action::FillAtLake) => "E — наполнить фляги у озера",
         Some(Action::CoolEngine) if game.water > 0 => "E — охладить локомотив за 1 флягу",
         Some(Action::CoolEngine) => "Для охлаждения нужна фляга воды",
+        Some(Action::PatchFuelLine) => "E — временно устранить течь",
         Some(Action::Trade) if game.metal >= PUMP_PRICE => "E — обменять 3 металлолома на топливо",
         Some(Action::Trade) => "Топливный автомат  ·  Нужно 3 металлолома",
         Some(Action::Mount(_)) => "E — сесть на лошадь",
@@ -1141,7 +1292,16 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
             "Ночью стоящий поезд уязвим  ·  W — тронуться",
         None => "",
     };
-    let hint = if game.notice_time > 0.0 { game.notice.as_str() }
+    if game.furniture_edit.is_some() {
+        rect(dc, 16, h - 128, (w - 32).max(1), 81, INK);
+        label(dc, 28, h - 120, 16, GOLD, "WASD — сдвиг  ·  Пробел / C — вверх / вниз");
+        label(dc, 28, h - 98, 16, WHITE, "↑↓ — ось X  ·  ←→ — ось Y  ·  Q/R — ось Z");
+        label(dc, 28, h - 76, 16, WHITE, if game.notice_time > 0.0 { &game.notice } else { "E — сохранить  ·  Esc — отменить" });
+        return;
+    }
+    let hint = if game.resting { "Отдых до рассвета  ·  X — встать" }
+        else if game.notice_time > 0.0 { game.notice.as_str() }
+        else if game.can_bunk() && game.is_night() { "X — отдохнуть до рассвета" }
         else { action_hint };
     if !game.aboard {
         let aim = if game.hit_flash > 0.0 { GOLD } else { WHITE };
@@ -1149,12 +1309,15 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         rect(dc, w / 2, h / 2 - 3, 1, 7, aim);
     }
     if !hint.is_empty() {
-        let width = 24 + label_width(dc, 17, hint);
-        let x = ((w - width) / 2).max(16);
-        rect(dc, x, h - 100, width, 34, INK);
-        label(dc, x + 12, h - 95, 17, GOLD, hint);
+        let size = if w >= 720 { 17 } else { 14 };
+        let width = (24 + label_width(dc, size, hint)).min(w - 32).max(1);
+        let beside_dash = (dash_x - width - 10) >= 16;
+        let x = if beside_dash { ((w - width) / 2).min(dash_x - width - 10) } else { (w - width) / 2 };
+        let y = if beside_dash { h - 100 } else { dash_y - 42 };
+        rect(dc, x, y, width, 34, INK);
+        label(dc, x + 12, y + 5, size, GOLD, hint);
         if game.salvage_progress > 0.0 {
-            rect(dc, x, h - 69, (width as f32 * game.salvage_progress) as i32, 3, GOLD);
+            rect(dc, x, y + 31, (width as f32 * game.salvage_progress) as i32, 3, GOLD);
         }
     }
 }
