@@ -407,7 +407,7 @@ impl Game {
         self.notice_time = 0.0;
         let center = self.train - FIRST_WAGON - index as f32 * WAGON_SPACING;
         self.yaw = self.track_yaw(center) + (pose.center[0] * TRAIN_WIDTH_SCALE).atan2(pose.center[2]);
-        self.pitch = (pose.center[1] - 2.85).atan2((pose.center[0] * TRAIN_WIDTH_SCALE).hypot(pose.center[2]));
+        self.pitch = (DECK - 2.85).atan2((pose.center[0] * TRAIN_WIDTH_SCALE).hypot(pose.center[2]));
         true
     }
 
@@ -418,18 +418,22 @@ impl Game {
         })
     }
 
-    pub fn adjust_furniture(&mut self, movement: [f32; 3], rotation: [f32; 3]) {
-        let Some((index, furniture, mut pose)) = self.furniture_edit else { return; };
-        for axis in 0..3 {
-            pose.center[axis] += movement[axis];
-            pose.rotation[axis] = (pose.rotation[axis] + rotation[axis]).rem_euclid(TAU);
-        }
+    pub fn aim_furniture(&mut self, rotate: bool) -> bool {
+        let Some((index, furniture, mut pose)) = self.furniture_edit else { return false; };
+        if self.pitch >= -0.12 { return false; }
+        let center = self.train - FIRST_WAGON - index as f32 * WAGON_SPACING;
+        let (sin, cos) = (self.yaw - self.track_yaw(center)).sin_cos();
+        let reach = (DECK - 2.85) / self.pitch.tan();
+        let quarter = std::f32::consts::FRAC_PI_2;
+        pose.rotation = [0.0, ((pose.rotation[1] / quarter).round() + f32::from(u8::from(rotate)))
+            .rem_euclid(4.0) * quarter, 0.0];
         let [x, y, z] = pose.extent(furniture);
-        if x > 1.18 || y > 1.25 || z > 2.70 { return; }
-        pose.center[0] = pose.center[0].clamp(x - 1.18, 1.18 - x);
-        pose.center[1] = pose.center[1].clamp(DECK + y, DECK + 2.50 - y);
-        pose.center[2] = pose.center[2].clamp(z - 2.70, 2.70 - z);
+        let snap = |position: f32| (position * 10.0).round() / 10.0;
+        pose.center[0] = snap(reach * sin / TRAIN_WIDTH_SCALE).clamp(x - 1.18, 1.18 - x);
+        pose.center[1] = DECK + y;
+        pose.center[2] = snap(reach * cos).clamp(z - 2.70, 2.70 - z);
         self.furniture_edit = Some((index, furniture, pose));
+        true
     }
 
     pub fn finish_furniture_edit(&mut self) {
@@ -644,7 +648,8 @@ impl Game {
 
     pub fn look(&mut self, dx: f32, dy: f32) {
         self.yaw = (self.yaw + dx * 0.0028).rem_euclid(TAU);
-        self.pitch = (self.pitch - dy * 0.0028).clamp(-1.25, if self.aboard { 0.13 } else { 1.25 });
+        let down = if self.furniture_edit.is_some() { -1.56 } else { -1.25 };
+        self.pitch = (self.pitch - dy * 0.0028).clamp(down, if self.aboard { 0.13 } else { 1.25 });
     }
 
     pub(crate) fn message(&mut self, message: impl Into<String>) {
@@ -1911,11 +1916,13 @@ mod tests {
         game.furniture_stock.0 = 1;
         assert!(game.place_furniture(0, Furniture::Table));
         assert!(game.begin_furniture_edit(0, Furniture::Table));
-        game.adjust_furniture([0.3, 0.4, 0.1], [0.2, 0.3, 0.4]);
+        game.yaw = -2.8;
+        game.pitch = -0.9;
+        assert!(game.aim_furniture(true));
         game.finish_furniture_edit();
         assert!(game.furniture_edit.is_none());
         let pose = game.furniture_pose(0, Furniture::Table);
-        assert_eq!(pose.rotation, [0.2, 0.3, 0.4]);
+        assert_eq!(pose.rotation, [0.0, std::f32::consts::FRAC_PI_2, 0.0]);
         assert_ne!(pose.center, Furniture::Table.default_pose().center);
         assert_eq!(game.furniture_count(Furniture::Table), 0);
     }

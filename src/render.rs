@@ -1355,9 +1355,11 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     };
     if game.furniture_edit.is_some() {
         rect(dc, 16, h - 128, (w - 32).max(1), 81, INK);
-        label(dc, 28, h - 120, 16, GOLD, "WASD — сдвиг  ·  Пробел / C — вверх / вниз");
-        label(dc, 28, h - 98, 16, WHITE, "↑↓ — ось X  ·  ←→ — ось Y  ·  Q/R — ось Z");
-        label(dc, 28, h - 76, 16, WHITE, if game.notice_time > 0.0 { &game.notice } else { "E — сохранить  ·  Esc — отменить" });
+        label(dc, 28, h - 120, 16, GOLD, "Наведи прицел на пол");
+        label(dc, 28, h - 98, 16, WHITE, "ЛКМ / E — поставить  ·  R — повернуть  ·  Esc — отменить");
+        if game.notice_time > 0.0 { label(dc, 28, h - 76, 16, WHITE, &game.notice); }
+        rect(dc, w / 2 - 4, h / 2, 9, 1, GOLD);
+        rect(dc, w / 2, h / 2 - 4, 1, 9, GOLD);
         return;
     }
     if menu.recording_time > 0.0 {

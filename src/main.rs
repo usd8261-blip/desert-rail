@@ -170,7 +170,7 @@ fn main() {
         let mut ui = Ui::new(&slot);
         let mut audio = audio::Audio::new();
         let mut last = Instant::now();
-        let mut previous_keys = [false; 12];
+        let mut previous_keys = [false; 13];
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
         let mut tunnel_signal = 0.0_f32;
@@ -188,7 +188,7 @@ fn main() {
             let focused = GetForegroundWindow() == window;
             let key = |k| focused && GetAsyncKeyState(k) < 0;
             let direction = |positive, negative| i32::from(key(positive)) as f32 - i32::from(key(negative)) as f32;
-            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87)];
+            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87), key(82)];
             let pressed = |index: usize| keys[index] && !previous_keys[index];
             let cutscene = ui.village_scene.is_some();
             if let Some(time) = ui.village_scene.as_mut() {
@@ -216,17 +216,7 @@ fn main() {
 
             let mut rect = Rect::default();
             GetClientRect(window, &mut rect);
-            if editing && ui.page == Page::Playing {
-                game.notice_time -= dt;
-                if pressed(2) { game.finish_furniture_edit(); }
-                if game.furniture_edit.is_some() {
-                    game.adjust_furniture(
-                        [direction(68, 65) * dt, direction(32, 67) * dt, direction(87, 83) * dt],
-                        [direction(38, 40) * dt * 1.5, direction(39, 37) * dt * 1.5,
-                            direction(82, 81) * dt * 1.5],
-                    );
-                }
-            } else if ui.page == Page::Playing && focused && was_playing && (pressed(2) || pressed(8)) {
+            if !editing && ui.page == Page::Playing && focused && was_playing && (pressed(2) || pressed(8)) {
                 let action = game.action();
                 match action {
                     _ if pressed(8) && game.can_bunk() => game.toggle_rest(),
@@ -239,6 +229,14 @@ fn main() {
             }
 
             mouse.update(window, &rect, focused && ui.page == Page::Playing && !cutscene, &mut game);
+            if focused && editing && game.furniture_edit.is_some() {
+                game.notice_time -= dt;
+                let aiming = game.aim_furniture(pressed(12));
+                if aiming && (pressed(1) || pressed(2)) {
+                    game.finish_furniture_edit();
+                    suppress_fire = true;
+                }
+            }
             if focused && ui.page != Page::Playing {
                 if GetCursorPos(&mut ui.mouse) != 0 { ScreenToClient(window, &mut ui.mouse); }
                 if !was_playing && !pressed(0) {
