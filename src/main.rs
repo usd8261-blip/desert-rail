@@ -5,6 +5,7 @@ mod gpu;
 mod render;
 mod route;
 mod settings;
+mod story;
 mod terrain;
 mod ui;
 
@@ -169,7 +170,7 @@ fn main() {
         let mut ui = Ui::new(&slot);
         let mut audio = audio::Audio::new();
         let mut last = Instant::now();
-        let mut previous_keys = [false; 11];
+        let mut previous_keys = [false; 12];
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
         let mut tunnel_signal = 0.0_f32;
@@ -187,9 +188,18 @@ fn main() {
             let focused = GetForegroundWindow() == window;
             let key = |k| focused && GetAsyncKeyState(k) < 0;
             let direction = |positive, negative| i32::from(key(positive)) as f32 - i32::from(key(negative)) as f32;
-            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13)];
+            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87)];
             let pressed = |index: usize| keys[index] && !previous_keys[index];
-            let was_playing = ui.page == Page::Playing;
+            let cutscene = ui.village_scene.is_some();
+            if let Some(time) = ui.village_scene.as_mut() {
+                *time += dt;
+                if *time >= story::ARRIVAL_LENGTH || pressed(0) || pressed(10) {
+                    ui.village_scene = None;
+                    game.message("Найди диктофон у площади деревни справа от путей.");
+                    suppress_fire = true;
+                }
+            }
+            let was_playing = ui.page == Page::Playing && !cutscene;
             if focused && ui.page == Page::Intro {
                 ui.intro_elapsed += dt;
                 if ui.intro_elapsed >= ui::INTRO_LENGTH || pressed(10) || pressed(0) {
@@ -199,7 +209,7 @@ fn main() {
                 }
             }
             let editing = game.furniture_edit.is_some();
-            if pressed(0) && (was_playing || ui.page != Page::Playing) {
+            if !cutscene && pressed(0) && (was_playing || ui.page != Page::Playing) {
                 if editing { game.furniture_edit = None; }
                 else { ui.escape(&game); }
             }
@@ -228,7 +238,7 @@ fn main() {
                 }
             }
 
-            mouse.update(window, &rect, focused && ui.page == Page::Playing, &mut game);
+            mouse.update(window, &rect, focused && ui.page == Page::Playing && !cutscene, &mut game);
             if focused && ui.page != Page::Playing {
                 if GetCursorPos(&mut ui.mouse) != 0 { ScreenToClient(window, &mut ui.mouse); }
                 if !was_playing && !pressed(0) {
@@ -253,6 +263,7 @@ fn main() {
                 if pressed(5) { game.eat(true); }
                 if pressed(6) { game.select_route(route::Route::Water); }
                 if pressed(7) { game.select_route(route::Route::Depot); }
+                if pressed(11) { game.select_route(route::Route::Straight); }
                 if pressed(9) { game.listen(); }
                 let forward = direction(87, 83);
                 let strafe = direction(68, 65);
@@ -293,6 +304,22 @@ fn main() {
                 }
             }
             previous_keys = keys;
+            if game.village_arrival {
+                game.village_arrival = false;
+                ui.village_scene = Some(0.0);
+                ui.save(&game, &slot, false);
+            }
+            if game.recording_started {
+                game.recording_started = false;
+                if ui.recording_time <= 0.0 {
+                    ui.recording_time = story::RECORDING_DURATION;
+                    audio.start_recording();
+                    ui.save(&game, &slot, false);
+                }
+            }
+            ui.recording_time = (ui.recording_time - dt).max(0.0);
+            if ui.page == Page::Title { audio.stop_recording(); }
+            if let Some(line) = game.driver_line.take() { audio.play_driver(line); }
             audio.pump(ui.settings);
 
             if rect.right > 0 && rect.bottom > 0

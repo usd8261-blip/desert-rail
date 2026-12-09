@@ -53,6 +53,7 @@ pub struct Horse {
 
 #[derive(Clone, Copy)]
 pub enum Action {
+    VoiceRecording,
     Dismount,
     Mount(Horse),
     Loot(House),
@@ -95,6 +96,8 @@ impl SiteKind {
 }
 
 impl House {
+    pub fn in_signal_village(self) -> bool { self.id < 0 }
+
     pub fn kind(self) -> SiteKind {
         match self.id % 8 {
             1 | 5 => SiteKind::WaterTower,
@@ -120,7 +123,8 @@ impl House {
     }
 
     pub fn pump(self) -> Option<(f32, f32)> {
-        (self.id % 4 == 2).then_some((self.x - self.x.signum() * 5.7, self.z + 3.2))
+        (!self.in_signal_village() && self.id % 4 == 2)
+            .then_some((self.x - self.x.signum() * 5.7, self.z + 3.2))
     }
 }
 
@@ -140,6 +144,11 @@ fn mix_seed(mut value: u64) -> u64 {
 }
 
 pub struct Game {
+    pub driver_line: Option<crate::audio::DriverLine>,
+    pub(crate) signal_site: i64,
+    pub(crate) signal_stage: u8,
+    pub village_arrival: bool,
+    pub recording_started: bool,
     loot_seed: u64,
     pub storm_clock: f32,
     pub day_clock: f32,
@@ -216,6 +225,8 @@ impl Game {
 
     pub(crate) fn with_seed(loot_seed: u64) -> Self {
         Self {
+            signal_site: 0, signal_stage: 0, village_arrival: false, recording_started: false,
+            driver_line: None,
             loot_seed,
             storm_clock: 0.0, day_clock: 24.0, day: 1, zombies: Vec::new(),
             zombie_serial: 0, spawn_timer: 0.0, ammo: 8, shot_cooldown: 0.0,
@@ -238,6 +249,46 @@ impl Game {
 
     pub fn origin(&self) -> i64 { self.origin }
 
+    pub fn signal_village(&self) -> Option<(f32, f32)> {
+        if self.signal_site == 0 { return None; }
+        let z = (self.signal_site - self.origin) as f32;
+        let fork = self.fork_at(z);
+        let rail = if fork.story { fork.track_x(z, Route::Story) } else { self.track_x(z) };
+        Some((rail + 24.0, z))
+    }
+
+    fn mark_story_fork(&self, mut fork: Fork) -> Fork {
+        fork.story = self.signal_site > 0 && (self.signal_site - self.origin) as f32 == fork.start + 179.0;
+        fork
+    }
+
+    fn fork_at(&self, z: f32) -> Fork { self.mark_story_fork(Fork::from_position(self.origin, z)) }
+
+    fn update_signal_story(&mut self) {
+        if self.signal_site == 0 || (self.signal_stage < 2 && (self.signal_site - 404).rem_euclid(760) != 0) {
+            let floor = self.origin + self.train.ceil() as i64 + 200;
+            self.signal_site = 2684 + ((floor - 2505).max(0) + 2279) / 2280 * 2280;
+            self.signal_stage = 0;
+        }
+        let Some((x, z)) = self.signal_village() else { return; };
+        let remaining = z - self.train;
+        if self.aboard && self.signal_stage == 0 && remaining <= 900.0 {
+            self.signal_stage = 1;
+            self.receive("Последний сигнал. Говорит Северная… кто-нибудь на линии?");
+        }
+        let arrived = if self.aboard { (-18.0..=5.0).contains(&remaining)
+            && self.chosen_route(self.fork_at(z)) == Route::Story }
+            else { (self.x - x).hypot(self.z - z) < 18.0 };
+        if self.signal_stage == 1 && arrived {
+            self.signal_stage = 2;
+            self.speed = 0.0;
+            self.village_arrival = true;
+            for (dx, dz) in [(-8.0, -7.0), (4.0, 8.0), (7.0, -7.0)] {
+                self.zombies.push(Zombie::new(x + dx, z + dz, self.surface(x + dx, z + dz)));
+            }
+        }
+    }
+
     pub fn distance(&self) -> u64 {
         (self.origin as f64 + f64::from(self.train)).max(0.0) as u64
     }
@@ -245,7 +296,7 @@ impl Game {
     pub fn forks_near(&self, z: f32, radius: f32) -> impl Iterator<Item = Fork> + '_ {
         let first = Fork::from_position(self.origin, z - radius).id;
         let last = Fork::from_position(self.origin, z + radius).id;
-        (first..=last).map(|id| Fork::new(self.origin, id))
+        (first..=last).map(|id| self.mark_story_fork(Fork::new(self.origin, id)))
             .filter(move |fork| fork.enabled(self.dense_forks_through) && fork.start <= z + radius && fork.start + FORK_LENGTH >= z - radius)
     }
 
@@ -257,18 +308,25 @@ impl Game {
     }
 
     pub fn chosen_route(&self, fork: Fork) -> Route {
-        self.route_choices.get(&fork.id).copied().unwrap_or(Route::Water)
+        self.route_choices.get(&fork.id).copied().filter(|route| !fork.story || *route != Route::Water)
+            .unwrap_or(if fork.story { Route::Straight } else { Route::Water })
     }
 
     pub fn select_route(&mut self, route: Route) {
         if self.aboard && !self.dead() && let Some((fork, _)) = self.approach() {
+            let route = match (fork.story, route) {
+                (true, Route::Water) => Route::Depot,
+                (true, Route::Depot) => Route::Story,
+                (false, Route::Straight | Route::Story) => return,
+                _ => route,
+            };
             self.route_choices.insert(fork.id, route);
             self.message(format!("Стрелка переведена. Впереди — {}.", route.label()));
         }
     }
 
     pub fn track_x(&self, z: f32) -> f32 {
-        let fork = Fork::from_position(self.origin, z);
+        let fork = self.fork_at(z);
         if fork.enabled(self.dense_forks_through) { fork.track_x(z, self.chosen_route(fork)) } else { 0.0 }
     }
 
@@ -313,10 +371,11 @@ impl Game {
 
     pub fn house_furniture(&self, house: House, slot: usize) -> bool {
         let hash = mix_seed(self.loot_seed ^ (house.id as u64).wrapping_mul(0x9e3779b97f4a7c15));
+        let village_slot = house.in_signal_village().then_some((-house.id / 8) % 3);
         let item = match slot {
-            0 | 1 if hash % 11 == 0 => Furniture::Table,
+            0 | 1 if hash % 11 == 0 || village_slot == Some(1) => Furniture::Table,
             2 => return (hash >> 12) % 8 == 0,
-            3 if (hash >> 24) % 14 == 0 => Furniture::Cupboard,
+            3 if (hash >> 24) % 14 == 0 || village_slot == Some(2) => Furniture::Cupboard,
             _ => return false,
         };
         self.furniture_taken.get(&house.id).copied().unwrap_or(0) & (1 << item.code()) == 0
@@ -520,7 +579,8 @@ impl Game {
         }
         if let Some((fork, _)) = self.approach() && self.last_radio_fork != Some(fork.id) {
             self.last_radio_fork = Some(fork.id);
-            self.receive("Впереди развилка. A — к воде, D — к складу.");
+            self.receive(if fork.story { "Тройная развилка. A — склад, W — прямо, D — Северная." }
+                else { "Впереди развилка. A — к воде, D — к складу." });
         }
     }
 
@@ -530,7 +590,7 @@ impl Game {
         hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
         let jitter = if id == 0 { 0 } else { (hash % 29) as i64 - 14 };
         let z = (FIRST_HOUSE + id * SPACING + jitter - self.origin) as f32;
-        let fork = Fork::from_position(self.origin, z);
+        let fork = self.fork_at(z);
         let branch = fork.enabled(self.dense_forks_through) && (fork.start..fork.start + FORK_LENGTH).contains(&z);
         let route = if branch && id % 2 == 0 { self.chosen_route(fork) }
             else if id % 2 == 0 { Route::Depot } else { Route::Water };
@@ -543,7 +603,13 @@ impl Game {
         let base = |z: f32| (self.origin + z.floor() as i64 - FIRST_HOUSE).div_euclid(SPACING);
         let first = (base(center - radius) - 1).max(0);
         let last = base(center + radius) + 1;
+        let village = self.signal_village();
         (first..=last).map(|id| self.house(id))
+            .filter(move |house| !village.is_some_and(|(x, z)| crate::story::BUILDINGS.iter().any(|&(dx, dz)| {
+                (house.x - x - dx).abs() < 8.0 && (house.z - z - dz).abs() < 8.0
+            })))
+            .chain(village.into_iter().flat_map(|(x, z)| crate::story::BUILDINGS.into_iter().enumerate()
+                .map(move |(i, (dx, dz))| House { id: -(i as i64 + 1) * 8, x: x + dx, z: z + dz })))
             .filter(move |house| (house.z - center).abs() <= radius)
     }
 
@@ -645,7 +711,11 @@ impl Game {
     }
 
     fn update_zombies(&mut self, dt: f32) {
-        if !self.is_night() {
+        let night = self.is_night();
+        let player_z = if self.aboard { self.train } else { self.z };
+        let near_village = self.signal_stage >= 2
+            && self.signal_village().is_some_and(|(_, z)| (player_z - z).abs() < 68.0);
+        if !night && !near_village {
             self.zombies.clear();
             self.spawn_timer = 0.0;
             return;
@@ -662,7 +732,7 @@ impl Game {
         let mut zombies = std::mem::take(&mut self.zombies);
         zombies.retain(|zombie| (zombie.x - target_x).hypot(zombie.z - target_z) < 70.0);
         self.spawn_timer -= dt;
-        if self.spawn_timer <= 0.0 && zombies.len() < 7 {
+        if night && self.spawn_timer <= 0.0 && zombies.len() < 7 {
             let roll = mix_seed(self.loot_seed.wrapping_add(self.zombie_serial));
             let side = if self.zombie_serial % 2 == 0 { 1.0 } else { -1.0 };
             self.zombie_serial = self.zombie_serial.wrapping_add(1);
@@ -700,7 +770,8 @@ impl Game {
             zombie.attack -= dt;
             if zombie.attack <= 0.0 {
                 if protected && distance < 5.5 && self.zombie_train_body(zombie.x, zombie.z, 0.75).is_some() {
-                    self.condition = (self.condition - 4.0).max(0.0);
+                    self.condition = (self.condition - 2.0).max(0.0);
+                    self.driver_line.get_or_insert(crate::audio::DriverLine::TrainHit);
                     zombie.attack = 1.15;
                 } else if !protected && distance < 1.25 && (self.y - zombie.y).abs() < 1.55
                     && (1..=4).all(|step| {
@@ -711,6 +782,7 @@ impl Game {
                 {
                     self.health = (self.health - 12.0).max(0.0);
                     self.hurt_flash = 0.24;
+                    self.driver_line = Some(crate::audio::DriverLine::Hit);
                     zombie.attack = 1.15;
                 }
             }
@@ -867,7 +939,7 @@ impl Game {
         }
         if self.aboard {
             if forward > 0.0 && self.fuel > 0.0 {
-                let fork = Fork::from_position(self.origin, self.train);
+                let fork = self.fork_at(self.train);
                 let depot_track = fork.enabled(self.dense_forks_through) && self.chosen_route(fork) == Route::Depot
                     && (fork.start..fork.start + FORK_LENGTH).contains(&self.train);
                 let limit: f32 = if depot_track { 17.0 } else { 24.0 };
@@ -883,6 +955,7 @@ impl Game {
                 distance = remaining;
                 if remaining > 0.0 {
                     let damage = (self.speed - 9.0).max(0.0) * 1.4;
+                    if damage > 0.0 { self.driver_line = Some(crate::audio::DriverLine::Crash); }
                     self.condition = (self.condition - damage).max(0.0);
                     self.message(if damage > 0.0 { "Удар о завал! Локомотив повреждён." } else { "Поезд остановился перед завалом." });
                 }
@@ -890,7 +963,7 @@ impl Game {
             }
             let fuel_per_metre = if self.fuel_leak() { 0.173 } else { 0.115 };
             self.fuel = (self.fuel - distance * fuel_per_metre).max(0.0);
-            self.condition = (self.condition - distance * 0.012).max(0.0);
+            self.condition = (self.condition - distance * 0.006).max(0.0);
             self.cooling_remaining = (self.cooling_remaining - distance).max(0.0);
             self.fuel_patch_remaining = (self.fuel_patch_remaining - distance).max(0.0);
             self.train += distance;
@@ -908,6 +981,7 @@ impl Game {
             self.message("Локомотив перегрелся. Остановись и подойди сбоку к котлу.");
         }
         self.update_radio(dt);
+        self.update_signal_story();
 
         // Keep local coordinates precise even after a long trip.
         let anchor = if self.aboard { self.train } else { self.z };
@@ -946,16 +1020,14 @@ impl Game {
             let (x, z) = self.carriage_local(x, z, center);
             x.abs() < 1.42 && z.abs() < WAGON_LENGTH * 0.5
         }) { return DECK; }
-        for (center, kind, _) in self.wagon_centers(z, 1.15) {
-            if matches!(kind, Wagon::Shelter | Wagon::Cargo) {
-                let (x, z) = self.carriage_local(x, z, center);
-                let entry = if kind == Wagon::Shelter { SHELTER_ENTRY } else { 0.62 };
-                if z.abs() < entry && (1.42..2.86).contains(&x) {
-                    return if x < 1.90 { 0.84 } else if x < 2.38 { 0.56 } else { 0.28 };
-                }
+        for (center, kind, _) in self.wagon_centers(z, 4.0) {
+            let (x, z) = self.carriage_local(x, z, center);
+            let (entry_z, entry_width) = kind.entry();
+            if (z - entry_z).abs() < entry_width && (1.42..2.86).contains(&x) {
+                return if x < 1.90 { 0.84 } else if x < 2.38 { 0.56 } else { 0.28 };
             }
         }
-        crate::terrain::height(self.origin, self.dense_forks_through, x, z)
+        crate::terrain::height(self.origin, self.dense_forks_through, self.signal_village(), x, z)
     }
 
     fn window(&self, x: f32, y: f32, z: f32) -> bool {
@@ -1060,7 +1132,7 @@ impl Game {
 
     pub fn horses_near(&self, center: f32, radius: f32) -> impl Iterator<Item = Horse> + '_ {
         let wild = self.houses_near(center - 6.0, radius).filter(|house| {
-            house.id % 3 == 0 && !self.parked_horses.contains_key(&house.id) && self.mounted != Some(house.id)
+            !house.in_signal_village() && house.id % 3 == 0 && !self.parked_horses.contains_key(&house.id) && self.mounted != Some(house.id)
         }).map(|house| Horse { id: house.id, x: house.x * 1.43, z: house.z + 6.0 });
         let parked = self.parked_horses.iter().filter_map(move |(&id, &(x, absolute_z))| {
             let z = (absolute_z - self.origin as f64) as f32;
@@ -1072,6 +1144,9 @@ impl Game {
     pub fn action(&self) -> Option<Action> {
         if self.aboard || self.dead() { return None; }
         if self.mounted.is_some() { return Some(Action::Dismount); }
+        if self.signal_stage >= 2 && self.signal_village().is_some_and(|(x, z)| {
+            (self.x - x).hypot(self.z - (z - 1.0)) < 2.3
+        }) { return Some(Action::VoiceRecording); }
         let (engine_x, engine_z) = self.carriage_local(self.x, self.z, self.train);
         if self.fuel_leak() && (1.55..4.0).contains(&engine_x.abs())
             && (1.7..5.8).contains(&engine_z) && self.y < 1.6
@@ -1207,6 +1282,10 @@ impl Game {
         }
 
         match self.action() {
+            Some(Action::VoiceRecording) => {
+                self.signal_stage = 3;
+                self.recording_started = true;
+            }
             Some(Action::Drive) => {
                 self.aboard = true;
                 self.pitch = -0.16;
@@ -1663,6 +1742,57 @@ mod tests {
             let to = game.house(id + 2);
             let fuel_needed = (to.z - from.z) * 0.115;
             assert!(game.loot(from).cans as f32 * FUEL_PER_CAN > fuel_needed);
+        }
+    }
+
+    #[test]
+    fn last_signal_stops_the_train_and_leaves_a_playable_recording() {
+        let mut game = Game::with_seed(11);
+        game.update(0.01, 0.0, 0.0);
+        let (x, z) = game.signal_village().unwrap();
+        let fork = game.fork_at(z);
+        assert!(fork.story);
+        game.train = fork.start - 5.0;
+        game.select_route(Route::Water);
+        assert!(game.track_x(z) < -20.0);
+        game.select_route(Route::Straight);
+        assert_eq!(game.track_x(z), 0.0);
+        game.select_route(Route::Depot);
+        assert!(game.track_x(z) > 20.0);
+        game.train = z - 5.0;
+        game.speed = 12.0;
+        game.update(0.01, 1.0, 0.0);
+        assert!(game.village_arrival);
+        assert_eq!(game.speed, 0.0);
+        assert_eq!(game.zombies.len(), 3);
+        game.interact();
+        game.x = x;
+        game.z = z - 1.0;
+        assert!(matches!(game.action(), Some(Action::VoiceRecording)));
+        game.interact();
+        assert!(game.recording_started);
+        assert_eq!(game.signal_stage, 3);
+        let house = game.houses_near(z, 20.0).find(|house| house.in_signal_village()).unwrap();
+        game.x = house.x - 4.1;
+        game.z = house.z;
+        assert!(!game.wall(house.x - 3.35, house.z));
+        assert!(game.wall(house.x - 3.35, house.z + 2.0));
+        walk_to_x(&mut game, house.x);
+        assert!(matches!(game.action(), Some(Action::Loot(site)) if site.id == house.id));
+        game.interact();
+        assert!(!game.has_loot(house));
+    }
+
+    #[test]
+    fn every_wagon_has_walkable_steps() {
+        for wagon in Wagon::ALL {
+            let mut game = Game::with_seed(11);
+            game.wagons = vec![wagon];
+            game.aboard = false;
+            game.x = 4.0;
+            game.z = -FIRST_WAGON + wagon.entry().0;
+            walk_to_x(&mut game, 1.5);
+            assert!((game.y - DECK).abs() < 0.001, "{wagon:?}");
         }
     }
 

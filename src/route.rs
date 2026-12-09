@@ -60,20 +60,21 @@ impl Lake {
 
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Route { Water, Depot }
+pub enum Route { Water, Depot, Straight, Story }
 
 impl Route {
     pub fn label(self) -> &'static str {
-        match self { Self::Water => "Водонапорная башня", Self::Depot => "Промышленная станция" }
+        match self { Self::Water => "Водонапорная башня", Self::Depot => "Промышленная станция",
+            Self::Straight => "Основной путь", Self::Story => "Северная" }
     }
 }
 
 #[derive(Clone, Copy)]
-pub struct Fork { pub id: i64, pub start: f32 }
+pub struct Fork { pub id: i64, pub start: f32, pub story: bool }
 
 impl Fork {
     pub fn enabled(self, dense_through: i64) -> bool {
-        self.id <= dense_through || self.id % JUNCTION_INTERVAL == 0
+        self.story || self.id <= dense_through || self.id % JUNCTION_INTERVAL == 0
     }
     pub fn from_position(origin: i64, z: f32) -> Self {
         let id = (origin + z.floor() as i64 - FIRST_FORK).div_euclid(FORK_SPACING).max(0);
@@ -81,10 +82,11 @@ impl Fork {
     }
 
     pub fn new(origin: i64, id: i64) -> Self {
-        Self { id, start: (FIRST_FORK + id * FORK_SPACING - origin) as f32 }
+        Self { id, start: (FIRST_FORK + id * FORK_SPACING - origin) as f32, story: false }
     }
 
     pub fn track_x(self, z: f32, route: Route) -> f32 {
+        let route = if self.story && route == Route::Depot { Route::Water } else { route };
         let distance = z - self.start;
         let ease = |start: f32, end: f32| {
             let t = ((distance - start) / (end - start)).clamp(0.0, 1.0);
@@ -93,14 +95,15 @@ impl Fork {
         match route {
             Route::Water => -(31.0 * ease(0.0, 95.0) + 17.0 * ease(32.0, 225.0))
                 * (1.0 - ease(260.0, FORK_LENGTH)),
-            Route::Depot => (43.0 * ease(0.0, 114.0) + 23.0 * ease(52.0, 242.0))
+            Route::Depot | Route::Story => (43.0 * ease(0.0, 114.0) + 23.0 * ease(52.0, 242.0))
                 * (1.0 - ease(312.0, FORK_LENGTH)),
+            Route::Straight => 0.0,
         }
     }
 
     pub fn station(self) -> Station {
         let z = self.start + 179.0;
-        Station { id: self.id, x: self.track_x(z, Route::Depot) + 11.5, z }
+        Station { id: self.id, x: self.track_x(z, Route::Depot) + if self.story { -11.5 } else { 11.5 }, z }
     }
 }
 
@@ -133,6 +136,13 @@ impl Station {
 pub enum Wagon { Flatbed, Water, Workshop, Spotlight, Shelter, Cargo }
 
 impl Wagon {
+    pub fn entry(self) -> (f32, f32) {
+        match self {
+            Self::Shelter => (0.0, crate::game::SHELTER_ENTRY),
+            Self::Cargo => (0.0, 0.62),
+            _ => (2.98, 0.45),
+        }
+    }
     pub const ALL: [Self; 6] = [Self::Flatbed, Self::Water, Self::Workshop, Self::Spotlight, Self::Shelter, Self::Cargo];
 
     pub fn code(self) -> u8 { Self::ALL.iter().position(|&wagon| wagon == self).unwrap() as u8 }

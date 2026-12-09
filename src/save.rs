@@ -7,7 +7,8 @@ use std::{
 
 use super::{DAY_LENGTH, Game, HashMap, HashSet, Route, Wagon, Zombie};
 
-const HEADER: &[u8] = b"DESERT-RAIL\x07";
+const HEADER: &[u8] = b"DESERT-RAIL\x08";
+const PATCH_HEADER: &[u8] = b"DESERT-RAIL\x07";
 const FURNITURE_HEADER: &[u8] = b"DESERT-RAIL\x06";
 const COOLING_HEADER: &[u8] = b"DESERT-RAIL\x05";
 const TUNNEL_HEADER: &[u8] = b"DESERT-RAIL\x04";
@@ -221,9 +222,15 @@ impl Wire for Wagon {
 }
 
 impl Wire for Route {
-    fn write(&self, bytes: &mut Vec<u8>) { (*self == Self::Depot).write(bytes); }
+    fn write(&self, bytes: &mut Vec<u8>) {
+        let value: u8 = match self { Self::Water => 0, Self::Depot => 1, Self::Straight => 2, Self::Story => 3 };
+        value.write(bytes);
+    }
     fn read(bytes: &mut &[u8]) -> io::Result<Self> {
-        Ok(if bool::read(bytes)? { Self::Depot } else { Self::Water })
+        match u8::read(bytes)? {
+            0 => Ok(Self::Water), 1 => Ok(Self::Depot), 2 => Ok(Self::Straight), 3 => Ok(Self::Story),
+            _ => Err(invalid()),
+        }
     }
 }
 
@@ -267,6 +274,8 @@ impl Game {
         self.extra_furniture.write(&mut bytes);
         self.furniture_poses.write(&mut bytes);
         self.fuel_patch_remaining.write(&mut bytes);
+        self.signal_site.write(&mut bytes);
+        self.signal_stage.write(&mut bytes);
         checksum(&bytes).write(&mut bytes);
         bytes
     }
@@ -304,7 +313,8 @@ impl Game {
         let header = if legacy { LEGACY_HEADER } else if dense { DENSE_HEADER } else if sparse { SPARSE_HEADER }
             else if body.starts_with(TUNNEL_HEADER) { TUNNEL_HEADER }
             else if body.starts_with(COOLING_HEADER) { COOLING_HEADER }
-            else if body.starts_with(FURNITURE_HEADER) { FURNITURE_HEADER } else { HEADER };
+            else if body.starts_with(FURNITURE_HEADER) { FURNITURE_HEADER }
+            else if body.starts_with(PATCH_HEADER) { PATCH_HEADER } else { HEADER };
         let mut payload = body.strip_prefix(header).ok_or_else(invalid)?;
         if u32::read(&mut footer)? != checksum(body) { return Err(invalid()); }
         let mut game = Self::with_seed(0);
@@ -317,20 +327,25 @@ impl Game {
         } else {
             i64::read(&mut payload)?
         };
-        if [HEADER, FURNITURE_HEADER, COOLING_HEADER, TUNNEL_HEADER].contains(&header) {
+        if [HEADER, PATCH_HEADER, FURNITURE_HEADER, COOLING_HEADER, TUNNEL_HEADER].contains(&header) {
             game.cleared_tunnels = HashSet::read(&mut payload)?;
         }
-        if [HEADER, FURNITURE_HEADER, COOLING_HEADER].contains(&header) {
+        if [HEADER, PATCH_HEADER, FURNITURE_HEADER, COOLING_HEADER].contains(&header) {
             game.cooling_remaining = f32::read(&mut payload)?;
             if !(0.0..=super::COOLING_RANGE).contains(&game.cooling_remaining) { return Err(invalid()); }
         }
-        if header == HEADER || header == FURNITURE_HEADER {
+        if [HEADER, PATCH_HEADER, FURNITURE_HEADER].contains(&header) {
             game.extra_furniture = HashMap::read(&mut payload)?;
             game.furniture_poses = HashMap::read(&mut payload)?;
         }
-        if header == HEADER {
+        if header == HEADER || header == PATCH_HEADER {
             game.fuel_patch_remaining = f32::read(&mut payload)?;
             if !(0.0..=super::FUEL_PATCH_RANGE).contains(&game.fuel_patch_remaining) { return Err(invalid()); }
+        }
+        if header == HEADER {
+            game.signal_site = i64::read(&mut payload)?;
+            game.signal_stage = u8::read(&mut payload)?;
+            if game.signal_site < 0 || game.signal_stage > 3 { return Err(invalid()); }
         }
         if !payload.is_empty() || game.dead() || game.aboard && game.mounted.is_some()
             || !(0.0..DAY_LENGTH).contains(&game.day_clock) || !(0.0..112.0).contains(&game.storm_clock)

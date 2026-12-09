@@ -173,6 +173,12 @@ impl Scene {
         }
     }
 
+    fn blood_face(&mut self, vertices: &[Vertex]) {
+        let start = self.vertices.len();
+        self.face(vertices, [76, 12, 14]);
+        for vertex in &mut self.vertices[start..] { vertex.color[3] = 4.0; }
+    }
+
     fn block(&mut self, [x, y, z]: Vertex, [w, h, d]: Vertex, color: Color) {
         let (a, b) = (x - w / 2.0, x + w / 2.0);
         let (c, e) = (z - d / 2.0, z + d / 2.0);
@@ -358,8 +364,32 @@ fn draw_lake(scene: &mut Scene, lake: Lake) {
     scene.block([-3.8, 1.1, lake.z], [0.12, 0.45, 0.83], [83, 121, 105]);
 }
 
+fn draw_signal_village(scene: &mut Scene, x: f32, z: f32, found: bool) {
+    for (i, (dx, dz)) in [(-13.,-5.),(-9.,-6.),(-5.,-3.),(-3.,-2.),(0.,-3.),(2.,1.),(7.,-2.),
+        (9.,0.),(10.,5.),(6.,8.),(-4.,7.),(-8.,7.),(-13.,4.),(4.,-7.),(11.,8.)].into_iter().enumerate() {
+        let p = [x+dx, 0.026, z+dz];
+        let radius = 0.29 + (i % 5) as f32 * 0.19;
+        for side in 0..7 {
+            let edge = |n: usize| {
+                let a = n as f32 * std::f32::consts::TAU / 7.0;
+                let r = radius * (0.75 + ((n % 7 * 7 + i) % 5) as f32 * 0.12);
+                [p[0] + a.cos()*r, p[1], p[2] + a.sin()*r*0.63]
+            };
+            scene.blood_face(&[p, edge(side), edge(side + 1)]);
+        }
+    }
+    scene.block([x,0.0,z-1.0], [1.05,0.72,0.82], [99,73,48]);
+    scene.block([x,0.72,z-1.0], [0.34,0.12,0.28], [45,49,46]);
+    scene.emissive = true;
+    scene.block([x+0.1,0.84,z-1.0], [0.05,0.015,0.05], if found { [119,151,136] } else { GOLD });
+    scene.emissive = false;
+}
+
 pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
     let at = scene.eye[2];
+    if let Some((x, z)) = game.signal_village() && (z - at).abs() < distance {
+        draw_signal_village(scene, x, z, game.signal_stage == 3);
+    }
     let section = (at / 4.0).floor() as i32;
     let forks: Vec<_> = game.forks_near(at, distance + 20.0).collect();
     let sections = (distance / 4.0).ceil() as i32;
@@ -371,9 +401,12 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
         let nearby = (z - at).abs() < 67.0;
         if let Some(fork) = fork {
             let path = |route| (fork.track_x(start, route), fork.track_x(end, route));
-            let (left_a, left_b) = path(Route::Water);
-            let (right_a, right_b) = path(Route::Depot);
+            let (left_a, left_b) = path(if fork.story { Route::Depot } else { Route::Water });
+            let (right_a, right_b) = path(if fork.story { Route::Story } else { Route::Depot });
             draw_track(scene, left_a, left_b, start, nearby, 0.0);
+            if fork.story && left_a.abs().max(left_b.abs()) > 0.22 {
+                draw_track(scene, 0.0, 0.0, start, nearby, 0.005);
+            }
             if (right_a - left_a).max(right_b - left_b) > 0.22 {
                 draw_track(scene, right_a, right_b, start, nearby, 0.011);
             }
@@ -384,7 +417,10 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
     for fork in forks {
         scene.block([-3.0,0.0,fork.start-7.0], [0.20,1.88,0.20], [83,69,55]);
         scene.block([-3.0,1.27,fork.start-7.0], [1.32,0.55,0.14], [136,97,57]);
-        let indicator = match game.chosen_route(fork) { Route::Water => [108,190,204], Route::Depot => GOLD };
+        let indicator = match game.chosen_route(fork) {
+            Route::Water => [108,190,204], Route::Depot => GOLD,
+            Route::Straight => [215,217,187], Route::Story => [192,104,83],
+        };
         scene.block([-3.0,1.45,fork.start-7.09], [0.90,0.17,0.08], indicator);
     }
     for station in game.stations_near(at, distance.min(260.0)) {
@@ -400,6 +436,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
     for i in (section / 5 - 8)..(section / 5 + 15) {
         for side in [-1.0, 1.0] {
             let dune = Dune::new(game.origin(), game.dense_forks_through, i, side);
+            if dune.overlaps_village(game.signal_village()) { continue; }
             let (x, z) = (dune.x, dune.z);
             if (z - at).abs() > distance.min(200.0) { continue; }
             for row in 0..DUNE_ROWS {
@@ -501,6 +538,17 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
             scene.block([door, 0.0, z + dz], [0.3, 2.9, 2.5], wall);
         }
         scene.block([door, 2.15, z], [0.3, 0.75, 1.8], wall);
+        if house.in_signal_village() {
+            let face_x = door - x.signum() * 0.153;
+            for (offset, top, end, width) in [
+                (1.25, 1.58, 0.10, 0.105), (1.43, 1.51, 0.43, 0.075),
+                (1.52, 1.37, 0.22, 0.038), (-1.44, 1.02, 0.08, 0.085),
+            ] {
+                let at = z + offset;
+                scene.blood_face(&[[face_x,top,at-width], [face_x,top+0.09,at+width],
+                    [face_x,end+0.20,at+width*0.41], [face_x,end,at-width*0.12]]);
+            }
+        }
         let plank = [117,88,60];
         let side = x.signum();
         scene.block([door-side*0.70,0.017,z], [1.32,0.10,2.0], plank);
@@ -544,7 +592,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
             if !game.has_loot(house) { [112,100,84] } else { GOLD });
     }
     for horse in game.horses_near(at, 95.0) {
-        draw_horse(scene, horse.x, terrain::height(game.origin(), game.dense_forks_through, horse.x, horse.z), horse.z,
+        draw_horse(scene, horse.x, terrain::height(game.origin(), game.dense_forks_through, game.signal_village(), horse.x, horse.z), horse.z,
             (horse.id as f64 * 0.73).rem_euclid(std::f64::consts::TAU) as f32, 0.0);
     }
     if game.mounted.is_some() {
@@ -843,6 +891,10 @@ fn draw_placeable(scene: &mut Scene, furniture: Furniture) {
 
 fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
     let z = 0.0;
+    let (entry_z, entry_width) = kind.entry();
+    for (x, height) in [(2.62,0.28), (2.14,0.56), (1.66,0.84)] {
+        scene.block([x,height-0.085,entry_z], [0.48,0.085,entry_width*2.0], GOLD);
+    }
     for x in [-1.2, 1.2] {
         for offset in [-2.45, 2.45] {
             scene.cylinder([x,0.47,z+offset], 0.43, 0.44, 0, [48,49,47]);
@@ -913,9 +965,6 @@ fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
             let roof = [76,87,83];
             Model::new(scene, [0.0,0.0,0.0], 0.0, 0.0).part([0.0,3.29 + extra_headroom,0.0], [2.91,0.18,5.84], roof);
             scene.block([0.0,3.47 + extra_headroom,0.0], [2.39,0.085,5.76], [101,112,101]);
-            for (x,height) in [(2.62,0.28), (2.14,0.56), (1.66,0.84)] {
-                scene.block([x,height-0.085,0.0], [0.48,0.085,entry*2.0], GOLD);
-            }
             if cargo {
                 for z in [-2.24, 2.24] {
                     scene.block([0.0,DECK,z], [2.21,0.48,0.95], [114,78,50]);
@@ -1114,6 +1163,13 @@ fn draw_horse(scene: &mut Scene, x: f32, y: f32, z: f32, yaw: f32, stride: f32) 
 }
 
 pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
+    if menu.village_scene.is_some() {
+        rect(dc, 0, 0, w, 45, INK);
+        rect(dc, 0, h - 95, w, 95, INK);
+        label(dc, 27, h - 83, 27, GOLD, "Северная");
+        label(dc, 27, h - 49, 16, WHITE, "Последний сигнал  ·  Enter / Esc — пропустить");
+        return;
+    }
     if menu.page != Page::Playing {
         ui::draw(dc, w, h, game, menu);
         return;
@@ -1242,16 +1298,21 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         label(dc, meter_x + 13, y, 15, WHITE, &line);
     }
     if w >= 570 && game.aboard && let Some((fork, distance)) = game.approach() {
-        rect(dc, meter_x, next_panel_y, 258, 83, INK);
+        rect(dc, meter_x, next_panel_y, 258, if fork.story { 104 } else { 83 }, INK);
         label(dc, meter_x + 13, next_panel_y + 6, 16, GOLD, &format!("Развилка через {:.0} м", distance));
-        let left = game.chosen_route(fork) == Route::Water;
-        label(dc, meter_x + 13, next_panel_y + 29, 15, if left { GOLD } else { WHITE }, "A  Вода · быстрый путь");
-        label(dc, meter_x + 13, next_panel_y + 53, 15, if !left { GOLD } else { WHITE }, "D  Склад · медленная ветка");
+        let chosen = game.chosen_route(fork);
+        let options: &[(Route, &str)] = if fork.story {
+            &[(Route::Depot, "A  Склад"), (Route::Straight, "W  Прямой путь"), (Route::Story, "D  Северная")]
+        } else { &[(Route::Water, "A  Вода · быстрый путь"), (Route::Depot, "D  Склад · медленная ветка")] };
+        for (row, &(route, text)) in options.iter().enumerate() {
+            label(dc, meter_x + 13, next_panel_y + 29 + row as i32 * 23, 15, if chosen == route { GOLD } else { WHITE }, text);
+        }
     }
 
 
 
     let action_hint = match game.action() {
+        Some(Action::VoiceRecording) => "E — прослушать диктофон",
         Some(Action::Drive) => "E — к управлению поездом",
         Some(Action::Craft) => "E — открыть чертежи верстака",
         Some(Action::PlaceFurniture(_)) => "E — обставить вагон",
@@ -1299,7 +1360,19 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         label(dc, 28, h - 76, 16, WHITE, if game.notice_time > 0.0 { &game.notice } else { "E — сохранить  ·  Esc — отменить" });
         return;
     }
-    let hint = if game.resting { "Отдых до рассвета  ·  X — встать" }
+    if menu.recording_time > 0.0 {
+        let index = (((crate::story::RECORDING_DURATION - menu.recording_time)
+            / crate::story::RECORDING_SEGMENT) as usize).min(crate::story::RECORDING.len() - 1);
+        let text = crate::story::RECORDING[index];
+        rect(dc, 16, h - 102, (w - 32).max(1), 48, INK);
+        label(dc, 28, h - 96, 13, GOLD, "ДИКТОФОН · СЕВЕРНАЯ");
+        label(dc, 28, h - 76, if w >= 700 { 17 } else { 13 }, WHITE, text);
+        return;
+    }
+    let hint = if game.signal_stage == 2 && game.signal_village().is_some_and(|(_, z)| {
+        (if game.aboard { game.train } else { game.z } - z).abs() < 45.0
+    }) && game.action().is_none() { "Последний сигнал · Найди диктофон на площади" }
+        else if game.resting { "Отдых до рассвета  ·  X — встать" }
         else if game.notice_time > 0.0 { game.notice.as_str() }
         else if game.can_bunk() && game.is_night() { "X — отдохнуть до рассвета" }
         else { action_hint };

@@ -70,6 +70,20 @@ void main() {
         float star = step(0.96, seed) * (1.0 - smoothstep(0.035, 0.15, length(fract(stars) - 0.5)));
         night_sky += vec3(0.46, 0.55, 0.67) * star * smoothstep(0.02, 0.21, altitude);
         color = mix(color, night_sky, night);
+    } else if (sky > 3.5) {
+        vec3 n = normalize(normal);
+        vec3 viewer = normalize(eye.xyz - world);
+        float vertical = 1.0 - abs(n.y);
+        vec2 along_wall = vec2(world.z * 58.0, world.y * 15.0 + light_cycle.w * 3.2);
+        float film = noise(along_wall) * vertical;
+        float wet = smoothstep(0.32, 0.84, film) * 0.55 + 0.17;
+        float mottled = noise(world.xz * 17.0 + world.y * 5.0);
+        vec3 blood = mix(vec3(0.18, 0.021, 0.025), vec3(0.38, 0.048, 0.043), mottled);
+        float light = 0.58 + 0.42 * max(dot(n, sun), 0.0) * sunlight(world, n);
+        float gleam = pow(max(dot(n, normalize(sun + viewer)), 0.0), 37.0) * wet;
+        color = blood * light * mix(1.0, 0.39, night) + vec3(0.64, 0.43, 0.37) * gleam * (1.0 - night);
+        color *= 0.78 + 0.22 * (1.0 - film);
+        color = mix(color, fog_color, 1.0 - exp(-length(world - eye.xyz) * 0.0038));
     } else if (sky > 2.5) {
         vec2 p = world.xz - lake.xy;
         float time = light_cycle.w;

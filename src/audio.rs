@@ -4,6 +4,9 @@ use std::{f32::consts::TAU, ptr::null_mut};
 const RATE: u32 = 22_050;
 const FRAMES: usize = 768;
 const DONE: u32 = 1;
+// Mono signed 16-bit little-endian PCM at the same sample rate as the mixer.
+const RECORDING: &[u8] = include_bytes!("../assets/last-signal.pcm");
+const _: () = assert!(RECORDING.len() == RATE as usize * 2 * crate::story::RECORDING_DURATION as usize);
 
 #[repr(C, packed(1))]
 struct Format {
@@ -51,11 +54,22 @@ impl Buffer {
 #[derive(Clone, Copy)]
 pub enum Sound { Shot, Radio, Tunnel }
 
+#[derive(Clone, Copy)]
+pub enum DriverLine { Hit, TrainHit, Crash }
+
+const DRIVER_FILES: [&str; 3] = ["zombie-hit.pcm", "train-hit.pcm", "crash.pcm"];
+const ZOMBIE_HIT: &[u8] = include_bytes!("../assets/zombie-hit.pcm");
+const _: () = assert!(!ZOMBIE_HIT.is_empty() && ZOMBIE_HIT.len() % 2 == 0);
+
 pub struct Audio {
     output: Handle,
     buffers: [Box<Buffer>; 2],
     sample: u32,
     voices: [Option<u32>; 3],
+    recording_cursor: Option<usize>,
+    driver_clips: [Vec<u8>; 3],
+    driver_voice: Option<(usize, usize)>,
+    driver_cooldowns: [u32; 3],
     noise: u32,
 }
 
@@ -65,11 +79,35 @@ impl Audio {
             block_size: 2, bits: 16, extra: 0 };
         let mut output = null_mut();
         if unsafe { waveOutOpen(&mut output, u32::MAX, &format, 0, 0, 0) } != 0 { output = null_mut(); }
+        let directory = std::env::current_exe().ok()
+            .and_then(|exe| exe.parent().map(|parent| parent.join("voices")));
+        let driver_clips = DRIVER_FILES.map(|name| {
+            directory.as_ref().and_then(|dir| std::fs::read(dir.join(name)).ok())
+                .filter(|bytes| bytes.len() >= 2 && bytes.len() % 2 == 0 && bytes.len() <= RATE as usize * 20)
+                .unwrap_or_else(|| if name == "zombie-hit.pcm" { ZOMBIE_HIT.to_vec() } else { Vec::new() })
+        });
         Self { output, buffers: std::array::from_fn(|_| Buffer::new()), sample: 0,
-            voices: [None; 3], noise: 0x243f6a88 }
+            voices: [None; 3], recording_cursor: None, driver_clips,
+            driver_voice: None, driver_cooldowns: [0; 3], noise: 0x243f6a88 }
     }
 
     pub fn play(&mut self, sound: Sound) { self.voices[sound as usize] = Some(0); }
+
+    pub fn start_recording(&mut self) {
+        self.recording_cursor = Some(0);
+        self.driver_voice = None;
+    }
+
+    pub fn play_driver(&mut self, line: DriverLine) {
+        let index = line as usize;
+        if self.recording_cursor.is_none() && self.driver_voice.is_none()
+            && self.driver_cooldowns[index] == 0 && !self.driver_clips[index].is_empty() {
+            self.driver_voice = Some((index, 0));
+            self.driver_cooldowns[index] = RATE * if matches!(line, DriverLine::Hit) { 60 } else { 4 };
+        }
+    }
+
+    pub fn stop_recording(&mut self) { self.recording_cursor = None; }
 
     pub fn pump(&mut self, settings: Settings) {
         if self.output.is_null() { return; }
@@ -85,6 +123,24 @@ impl Audio {
             }
             for value in &mut buffer.pcm {
                 let mut sample = if settings.music != 0 { music(self.sample) * f32::from(settings.music) / 5.0 } else { 0.0 };
+                for cooldown in &mut self.driver_cooldowns {
+                    *cooldown = cooldown.saturating_sub(1);
+                }
+                if let Some((index, cursor)) = self.driver_voice {
+                    let clip = &self.driver_clips[index];
+                    let voice = i16::from_le_bytes([clip[cursor], clip[cursor + 1]]);
+                    sample += voice as f32 / 32768.0 * f32::from(settings.sound) / 5.0;
+                    let next = cursor + 2;
+                    self.driver_voice = (next < clip.len()).then_some((index, next));
+                }
+                if let Some(cursor) = self.recording_cursor {
+                    let voice = i16::from_le_bytes([RECORDING[cursor], RECORDING[cursor + 1]]);
+                    let volume = f32::from(settings.sound) / 5.0;
+                    sample *= 1.0 - 0.65 * volume;
+                    sample += voice as f32 / 32768.0 * volume;
+                    let next = cursor + 2;
+                    self.recording_cursor = (next < RECORDING.len()).then_some(next);
+                }
                 self.sample = (self.sample + 1) % (RATE * 24);
                 self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
                 let noise = (self.noise >> 16) as f32 / 32768.0 - 1.0;

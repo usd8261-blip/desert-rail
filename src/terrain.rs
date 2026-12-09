@@ -8,6 +8,9 @@ pub struct Dune {
 }
 
 impl Dune {
+    pub fn overlaps_village(&self, village: Option<(f32, f32)>) -> bool {
+        village.is_some_and(|(x, z)| (self.x - x).abs() < 36.0 && (self.z - z).abs() < 38.0)
+    }
     pub fn new(origin: i64, dense_through: i64, segment: i32, side: f32) -> Self {
         let seed = (origin / 20 + i64::from(segment)).rem_euclid(65_536) as f32;
         let z = segment as f32 * 20.0 + (seed * 1.74 + side).sin() * 8.0;
@@ -62,12 +65,14 @@ impl Dune {
     }
 }
 
-pub fn height(origin: i64, dense_through: i64, x: f32, z: f32) -> f32 {
+pub fn height(origin: i64, dense_through: i64, village: Option<(f32, f32)>, x: f32, z: f32) -> f32 {
     let rock = if x.abs() >= crate::route::Tunnel::HALF_WIDTH * 1.14 {
         crate::route::Tunnel::near(origin, z, 0.0).map_or(0.0, |tunnel| tunnel.mountain_height(x, z))
     } else { 0.0 };
     if x.abs() <= 14.0 { return rock; }
     let segment = (z / 20.0).floor() as i32;
-    (segment - 1..=segment + 2).map(|i| Dune::new(origin, dense_through, i, x.signum()).height(x, z))
+    (segment - 1..=segment + 2).map(|i| Dune::new(origin, dense_through, i, x.signum()))
+        .filter(|dune| !dune.overlaps_village(village))
+        .map(|dune| dune.height(x, z))
         .fold(rock, f32::max)
 }

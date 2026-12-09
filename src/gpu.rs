@@ -390,7 +390,16 @@ impl Renderer {
     fn encode(&mut self, game: &Game, menu: &Ui, view: &vk::TextureView, encoder: &mut vk::CommandEncoder) {
         let size = extent(self.config.width, self.config.height);
         let mut scene = Scene::new(game, size.width, size.height, std::mem::take(&mut self.world_vertices));
-        if matches!(menu.page, Page::Title | Page::Intro) {
+        if let Some(time) = menu.village_scene && let Some((x, z)) = game.signal_village() {
+            let t = (time / crate::story::ARRIVAL_LENGTH).clamp(0.0, 1.0);
+            let dx = -30.0 + t * 13.0;
+            let dz = -21.0 + t * 32.0;
+            let height = 14.0 - t * 5.0;
+            let (sy, cy) = (-dx).atan2(-dz).sin_cos();
+            let (sp, cp) = (2.0_f32 - height).atan2(dx.hypot(dz)).sin_cos();
+            scene.eye = [x + dx, height, z + dz];
+            scene.angles = [sy, cy, sp, cp];
+        } else if matches!(menu.page, Page::Title | Page::Intro) {
             let intro = menu.page == Page::Intro;
             let phase = (menu.intro_elapsed / crate::ui::INTRO_LENGTH).clamp(0.0, 1.0);
             let bearing: f32 = if intro { 0.84 + phase * 2.26 } else { 1.04 };

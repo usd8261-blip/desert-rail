@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "desert-rail"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "futures-lite",

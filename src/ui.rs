@@ -75,6 +75,8 @@ enum SaveState { Empty, Ready(Summary), Damaged }
 pub struct Ui {
     pub page: Page,
     pub intro_elapsed: f32,
+    pub village_scene: Option<f32>,
+    pub recording_time: f32,
     pub settings: Settings,
     settings_return: Page,
     state: SaveState,
@@ -97,6 +99,7 @@ impl Ui {
     pub fn playing() -> Self {
         Self {
             page: Page::Playing, intro_elapsed: 0.0, state: SaveState::Empty, status: String::new(),
+            village_scene: None, recording_time: 0.0,
             settings: Settings::default(), settings_return: Page::Title,
             mouse: Point { x: -1, y: -1 }, wagon: Wagon::Flatbed, furniture: Furniture::Table,
             furniture_tab: false,
@@ -105,6 +108,7 @@ impl Ui {
 
     pub fn open(&mut self, page: Page, game: &Game) {
         self.page = page;
+        if page == Page::Title { self.village_scene = None; self.recording_time = 0.0; }
         self.status.clear();
         if page == Page::Craft {
             self.wagon = game.recipe;
