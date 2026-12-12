@@ -276,7 +276,7 @@ impl Game {
         self.fuel_patch_remaining.write(&mut bytes);
         self.signal_site.write(&mut bytes);
         self.signal_stage.write(&mut bytes);
-        encode!(self, &mut bytes; battery, lights, generator, paint, trim, channel, crops, pressure);
+        encode!(self, &mut bytes; battery, lights, generator, paint, trim, channel, crops, pressure, school_seen);
         checksum(&bytes).write(&mut bytes);
         bytes
     }
@@ -348,6 +348,7 @@ impl Game {
             game.signal_stage = u8::read(&mut payload)?;
             if !payload.is_empty() {
                 decode!(game, &mut payload; battery, lights, generator, paint, trim, channel, crops, pressure);
+                if !payload.is_empty() {game.school_seen=bool::read(&mut payload)?;}
                 if !(0.0..=100.0).contains(&game.battery) || game.paint>=5 || game.trim>=5 || game.channel>=3
                     || !(0.0..=12.0).contains(&game.pressure)
                     || game.crops.iter().any(|(&i,p)| game.wagons.get(i as usize)!=Some(&Wagon::Greenhouse)
@@ -375,11 +376,12 @@ mod tests {
     fn journey_and_pre_journey_saves() {
         let mut game=Game::with_seed(11);
         let mut old=game.encode();
-        old.truncate(old.len()-4-4-2-3-4-4);
+        old.truncate(old.len()-4-4-2-3-4-4-1);
         checksum(&old).write(&mut old);
         assert_eq!(Game::decode(&old).unwrap().battery,85.);
         game.wagons.push(Wagon::Greenhouse);
         game.crops.insert(0,39.);
+        game.school_seen=true;
         game.battery=44.;
         game.channel=2;
         game.paint=3;
@@ -387,6 +389,11 @@ mod tests {
         let saved=Game::decode(&game.encode()).unwrap();
         assert_eq!((saved.battery,saved.channel,saved.paint,saved.trim),(44.,2,3,4));
         assert_eq!(saved.crops[&0],39.);
+        assert!(saved.school_seen);
+        let mut prior = game.encode();
+        prior.truncate(prior.len()-5);
+        checksum(&prior).write(&mut prior);
+        assert!(!Game::decode(&prior).unwrap().school_seen);
     }
 
     #[test]

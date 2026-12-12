@@ -5,8 +5,18 @@ const RATE: u32 = 22_050;
 const FRAMES: usize = 768;
 const DONE: u32 = 1;
 // Mono signed 16-bit little-endian PCM at the same sample rate as the mixer.
+const INTRO: &[u8] = include_bytes!("../assets/driver-intro.pcm");
+pub const INTRO_SECONDS: f32 = INTRO.len() as f32 / (2 * RATE) as f32;
+const _: () = assert!(INTRO.len()%2 == 0 && INTRO_SECONDS > 6.6);
+const SCHOOL:&[u8]=include_bytes!("../assets/kolya-school.pcm");
+pub const SCHOOL_SECONDS:f32=SCHOOL.len() as f32/(2*RATE) as f32;
+const _: () = assert!(!SCHOOL.is_empty() && SCHOOL.len()%2==0);
+const LIDA: &[u8] = include_bytes!("../assets/lida-radio.pcm");
+const _: () = assert!(LIDA.len()>0 && LIDA.len()%2==0);
+pub const SIGNAL_SECONDS: f32 = LIDA.len() as f32 / (2 * RATE) as f32;
 const RECORDING: &[u8] = include_bytes!("../assets/last-signal.pcm");
-const _: () = assert!(RECORDING.len() == RATE as usize * 2 * crate::story::RECORDING_DURATION as usize);
+const _: () = assert!(RECORDING.len() > 0 && RECORDING.len() % 2 == 0);
+pub const RECORDING_SECONDS: f32 = RECORDING.len() as f32 / (2 * RATE) as f32;
 
 #[repr(C, packed(1))]
 struct Format {
@@ -66,7 +76,7 @@ pub struct Audio {
     buffers: [Box<Buffer>; 2],
     sample: u32,
     voices: [Option<u32>; 3],
-    recording_cursor: Option<usize>,
+    recording_cursor: Option<(&'static [u8], usize)>,
     driver_clips: [Vec<u8>; 3],
     driver_voice: Option<(usize, usize)>,
     driver_cooldowns: [u32; 3],
@@ -93,8 +103,24 @@ impl Audio {
 
     pub fn play(&mut self, sound: Sound) { self.voices[sound as usize] = Some(0); }
 
+    pub fn start_intro(&mut self, elapsed: f32) {
+        let cursor = (elapsed * RATE as f32) as usize * 2;
+        self.recording_cursor = (cursor < INTRO.len()).then_some((INTRO, cursor));
+        self.driver_voice = None;
+    }
+
+    pub fn start_school(&mut self) {
+        self.recording_cursor=Some((SCHOOL,0));
+        self.driver_voice=None;
+    }
+
+    pub fn start_signal(&mut self) {
+        self.recording_cursor = Some((LIDA,0));
+        self.driver_voice = None;
+    }
+
     pub fn start_recording(&mut self) {
-        self.recording_cursor = Some(0);
+        self.recording_cursor = Some((RECORDING,0));
         self.driver_voice = None;
     }
 
@@ -133,13 +159,13 @@ impl Audio {
                     let next = cursor + 2;
                     self.driver_voice = (next < clip.len()).then_some((index, next));
                 }
-                if let Some(cursor) = self.recording_cursor {
-                    let voice = i16::from_le_bytes([RECORDING[cursor], RECORDING[cursor + 1]]);
+                if let Some((clip,cursor)) = self.recording_cursor {
+                    let voice = i16::from_le_bytes([clip[cursor], clip[cursor + 1]]);
                     let volume = f32::from(settings.sound) / 5.0;
                     sample *= 1.0 - 0.65 * volume;
                     sample += voice as f32 / 32768.0 * volume;
                     let next = cursor + 2;
-                    self.recording_cursor = (next < RECORDING.len()).then_some(next);
+                    self.recording_cursor = (next < clip.len()).then_some((clip,next));
                 }
                 self.sample = (self.sample + 1) % (RATE * 24);
                 self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);

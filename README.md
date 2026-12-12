@@ -4,7 +4,7 @@
 
 **Один машинист. Пять биомов. Голос жены в эфире.**
 
-[**⬇ Скачать игру для Windows x64**](https://github.com/usd8261-blip/desert-rail/releases/latest)　·　[Описание релиза](https://github.com/usd8261-blip/desert-rail/releases/latest)　·　[Сообщить об ошибке](https://github.com/usd8261-blip/desert-rail/issues)
+[**⬇ Скачать игру для Windows x64**](https://github.com/usd8261-blip/desert-rail/releases/download/v1.1.0/desert-rail-v1.1.0-windows-x64.zip)　·　[Что нового в 1.1](https://github.com/usd8261-blip/desert-rail/releases/tag/v1.1.0)　·　[Сообщить об ошибке](https://github.com/usd8261-blip/desert-rail/issues)
 
 ![Паровоз выходит из снежного перевала между елями](docs/screenshots/pass.jpg)
 
@@ -20,7 +20,7 @@
 
 ## Первый рейс
 
-Распакуй [ZIP с игрой](https://github.com/usd8261-blip/desert-rail/releases/latest) и запусти **desert-rail.exe**. Нужны Windows x64 и видеокарта с драйвером, который поддерживает Vulkan.
+Распакуй [ZIP с игрой](https://github.com/usd8261-blip/desert-rail/releases/download/v1.1.0/desert-rail-v1.1.0-windows-x64.zip) и запусти **desert-rail.exe**. Нужны Windows x64 и видеокарта с драйвером, который поддерживает Vulkan.
 
 | Из кабины | На перегоне |
 | :--- | :--- |
@@ -58,7 +58,7 @@
 
 ![Вход в школу, разбитое окно кухни и диктофон на ящике в Северной](docs/screenshots/school.jpg)
 
-В обновлении **1.1.0** в школу можно зайти. От площади пройди через класс на кухню или осмотри окно снаружи. Подойди поближе и посмотри на разбитое стекло, чтобы услышать реакцию Коли. Во вступлении, радиопередаче, записи на диктофоне и сцене у окна теперь звучат голоса Коли и Лиды.
+В версии **1.1.0** в школу можно зайти. От площади пройди через класс на кухню или осмотри окно снаружи. Подойди поближе и посмотри на разбитое стекло, чтобы услышать реакцию Коли. Во вступлении, радиопередаче, записи на диктофоне и сцене у окна теперь звучат голоса Коли и Лиды.
 
 <details>
 <summary><strong>Что случилось в Северной · Спойлеры к финалу главы</strong></summary>

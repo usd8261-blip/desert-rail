@@ -170,6 +170,7 @@ fn main() {
         let mut ui = Ui::new(&slot);
         let mut audio = audio::Audio::new();
         let mut last = Instant::now();
+        let mut narrating = false;
         let mut previous_keys = [false; 19];
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
@@ -195,7 +196,7 @@ fn main() {
                 *time += dt;
                 if *time >= story::ARRIVAL_LENGTH || pressed(0) || pressed(10) {
                     ui.village_scene = None;
-                    game.message("Найди диктофон у площади деревни справа от путей.");
+                    game.message("Справа от путей, на площади, стоит ящик. На нём диктофон.");
                     suppress_fire = true;
                 }
             }
@@ -256,6 +257,7 @@ fn main() {
                 }
             } else if focused && was_playing && !editing && game.furniture_edit.is_none() {
                 let previous_radio_time = game.radio_time;
+                let previous_stage = game.signal_stage;
                 if pressed(3) { game.jump(); }
                 if pressed(4) { game.eat(false); }
                 if pressed(5) { game.eat(true); }
@@ -281,7 +283,9 @@ fn main() {
                     game.fire();
                     if game.ammo < ammo { audio.play(audio::Sound::Shot); }
                 }
-                if game.radio_time > previous_radio_time { audio.play(audio::Sound::Radio); }
+                if previous_stage == 0 && game.signal_stage >= 1 && game.radio == story::SIGNAL {
+                    audio.start_signal();
+                } else if game.radio_time > previous_radio_time { audio.play(audio::Sound::Radio); }
                 if let Some(interval) = game.tunnel_warning_interval() {
                     tunnel_signal = (tunnel_signal - dt).min(interval);
                     if tunnel_signal <= 0.0 {
@@ -308,16 +312,32 @@ fn main() {
                 ui.village_scene = Some(0.0);
                 ui.save(&game, &slot, false);
             }
+            game.school_caption=(game.school_caption-dt).max(0.);
+            if focused && was_playing && ui.page==Page::Playing && ui.village_scene.is_none()
+                && ui.recording_time<=0. && !game.recording_started && game.furniture_edit.is_none()
+                && game.sees_school_window() {
+                game.school_seen=true;
+                game.school_caption=audio::SCHOOL_SECONDS;
+                audio.start_school();
+                ui.save(&game,&slot,false);
+            }
             if game.recording_started {
                 game.recording_started = false;
                 if ui.recording_time <= 0.0 {
                     ui.recording_time = story::RECORDING_DURATION;
+                    game.school_caption=0.;
                     audio.start_recording();
                     ui.save(&game, &slot, false);
                 }
             }
             ui.recording_time = (ui.recording_time - dt).max(0.0);
-            if ui.page == Page::Title { audio.stop_recording(); }
+            let intro_active = focused && ui.page == Page::Intro;
+            if intro_active && !narrating {
+                audio.start_intro(ui.intro_elapsed);
+            } else if (narrating && !intro_active) || ui.page == Page::Title {
+                audio.stop_recording();
+            }
+            narrating = intro_active;
             if let Some(line) = game.driver_line.take() { audio.play_driver(line); }
             let playing = ui.page==Page::Playing;
             let radio=if !playing { 3 } else if game.battery>0. && game.aboard { game.channel } else { 0 };

@@ -384,8 +384,9 @@ pub fn draw(dc: Handle, w: i32, h: i32, game: &Game, ui: &Ui) {
         let bar = (h / 7).clamp(54, 91);
         rect(dc, 0, 0, w, bar / 2, [17, 18, 19]);
         rect(dc, 0, h - bar, w, bar, [17, 18, 19]);
-        let line = if ui.intro_elapsed < 3.0 { "Рассвет. Последний поезд уходит в пустыню." }
-            else if ui.intro_elapsed < 6.0 { "Следи за топливом. В руинах у путей остались припасы." }
+        let line = if ui.intro_elapsed < 3.17 { "Раньше в эфире с утра до ночи ругались." }
+            else if ui.intro_elapsed < 5.18 { "Три дня тишины." }
+            else if ui.intro_elapsed < crate::audio::INTRO_SECONDS { "Хоть бы кто выругался." }
             else { "W — тяга   ·   S — тормоз   ·   E — выйти из кабины" };
         center_label(dc, BoxRect { x: 8, y: h - bar, w: w - 16, h: bar }, 8, if w >= 700 { 20 } else { 14 }, PAPER, line);
         center_label(dc, BoxRect { x: 0, y: h - bar, w, h: bar }, 33, 13, MUTE, "Enter или Esc — начать рейс");

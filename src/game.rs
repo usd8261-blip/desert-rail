@@ -162,6 +162,8 @@ pub struct Game {
     pub(crate) signal_site: i64,
     pub(crate) signal_stage: u8,
     pub village_arrival: bool,
+    pub school_seen: bool,
+    pub school_caption: f32,
     pub recording_started: bool,
     pub(crate) loot_seed: u64,
     pub storm_clock: f32,
@@ -243,7 +245,7 @@ impl Game {
 
     pub(crate) fn with_seed(loot_seed: u64) -> Self {
         Self {
-            signal_site: 0, signal_stage: 0, village_arrival: false, recording_started: false,
+            signal_site: 0, signal_stage: 0, village_arrival: false, recording_started: false, school_seen:false, school_caption:0.,
             driver_line: None,
             loot_seed,
             storm_clock: 0.0, day_clock: 24.0, day: 1, zombies: Vec::new(),
@@ -278,6 +280,23 @@ impl Game {
         Some((rail + 24.0, z))
     }
 
+    pub fn sees_school_window(&self)->bool {
+        if self.school_seen || self.signal_stage<2 || self.aboard || self.dead() || self.mounted.is_some() {return false;}
+        let Some((vx,vz))=self.signal_village() else {return false;};
+        let (x,z)=(self.x-vx,self.z-vz);
+        // From the square or inside the kitchen, never through the classroom partition.
+        if x>6. && (!crate::story::inside_school(x,z) || z>=1.8) {return false;}
+        let (dx,dy,dz)=(6.-x,1.31-self.eye_height(),-z);
+        let dist=dx.hypot(dz).hypot(dy);
+        let (s,c)=self.yaw.sin_cos();
+        let facing=(dx*s+dz*c)*self.pitch.cos()+dy*self.pitch.sin();
+        dist<6.8 && facing>0.92*dist && (1..16).all(|i| {
+            let t=i as f32/16.;
+            let px=x+dx*t;
+            (px-6.).abs()<0.24 || !crate::story::school_wall(px,z+dz*t)
+        })
+    }
+
     fn mark_story_fork(&self, mut fork: Fork) -> Fork {
         fork.story = self.signal_site > 0 && (self.signal_site - self.origin) as f32 == fork.start + 179.0;
         fork
@@ -295,7 +314,8 @@ impl Game {
         let remaining = z - self.train;
         if self.aboard && self.signal_stage == 0 && remaining <= 900.0 {
             self.signal_stage = 1;
-            self.receive("Последний сигнал. Говорит Северная… кто-нибудь на линии?");
+            self.receive(crate::story::SIGNAL);
+            self.radio_time = crate::audio::SIGNAL_SECONDS + 0.25;
         }
         let arrived = if self.aboard { (-18.0..=5.0).contains(&remaining)
             && self.chosen_route(self.fork_at(z)) == Route::Story }
@@ -304,7 +324,7 @@ impl Game {
             self.signal_stage = 2;
             self.speed = 0.0;
             self.village_arrival = true;
-            for (dx, dz) in [(-8.0, -7.0), (4.0, 8.0), (7.0, -7.0)] {
+            for (dx, dz) in [(-8.0, -7.0), (4.0, 8.0), (4.0, -6.0)] {
                 self.zombies.push(Zombie::new(x + dx, z + dz, self.surface(x + dx, z + dz)));
             }
         }
@@ -568,6 +588,7 @@ impl Game {
     }
 
     fn receive(&mut self, text: impl Into<String>) {
+        if self.radio_time > 0.0 && self.radio == crate::story::SIGNAL { return; }
         self.radio = text.into();
         self.radio_time = 8.0;
     }
@@ -630,6 +651,7 @@ impl Game {
         let last = base(center + radius) + 1;
         let village = self.signal_village();
         (first..=last).map(|id| self.house(id))
+            .filter(move |house| !village.is_some_and(|(x,z)| (house.x-x-11.).abs()<9. && (house.z-z-2.).abs()<10.))
             .filter(move |house| !village.is_some_and(|(x, z)| crate::story::BUILDINGS.iter().any(|&(dx, dz)| {
                 (house.x - x - dx).abs() < 8.0 && (house.z - z - dz).abs() < 8.0
             })))
@@ -874,6 +896,7 @@ impl Game {
             || self.tunnel_near(self.z, 0.0).is_some_and(|tunnel| tunnel.contains(self.x, self.z))
             || (self.y >= DECK - 0.05 && self.in_cabin(1.12))
             || self.inside_shelter()
+            || self.signal_village().is_some_and(|(x,z)|crate::story::inside_school(self.x-x,self.z-z))
             || self.stations_near(self.z, 5.5).any(|station| station.contains(self.x, self.z))
             || self.houses_near(self.z, 3.0).any(|site| {
                 site.kind() == SiteKind::House && self.y < 2.0 && (self.x - site.x).abs() < 2.85
@@ -1094,6 +1117,7 @@ impl Game {
     }
 
     fn wall(&self, x: f32, z: f32) -> bool {
+        if self.signal_village().is_some_and(|(vx,vz)|crate::story::school_wall(x-vx,z-vz)) {return true;}
         if (z-self.bridge(z)).abs()<48. && (5.0..86.).contains(&x.abs()) {return true;}
         if Lake::near(self.origin, z, 14.0).is_some_and(|lake| lake.depth(x, z) < 0.86) {
             return true;
@@ -1806,6 +1830,30 @@ mod tests {
             let fuel_needed = (to.z - from.z) * 0.115;
             assert!(game.loot(from).cans as f32 * FUEL_PER_CAN > fuel_needed);
         }
+    }
+
+    #[test]
+    fn school_reaction_needs_a_clear_view_and_an_open_door() {
+        let mut g=Game::with_seed(11);
+        g.signal_site=2684;
+        g.signal_stage=2;
+        g.aboard=false;
+        let (x,z)=g.signal_village().unwrap();
+        g.x=x+3.;g.z=z;g.pitch=0.;g.yaw=0.;
+        assert!(!g.sees_school_window());
+        g.yaw=TAU/4.;
+        assert!(g.sees_school_window());
+        assert!(g.wall(x+6.,z));
+        g.z=z+4.;
+        walk_to_x(&mut g,x+8.);
+        assert!(g.sheltered());
+        g.yaw=(-2.0_f32).atan2(-4.);
+        assert!(!g.sees_school_window());
+        walk_to_z(&mut g,z);
+        g.yaw=-TAU/4.;
+        assert!(g.sees_school_window());
+        g.school_seen=true;
+        assert!(!g.sees_school_window());
     }
 
     #[test]

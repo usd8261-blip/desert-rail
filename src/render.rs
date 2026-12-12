@@ -416,7 +416,10 @@ fn draw_lake(scene: &mut Scene, lake: Lake) {
     scene.block([-3.8, 1.1, lake.z], [0.12, 0.45, 0.83], [83, 121, 105]);
 }
 
+include!("school.rs");
+
 fn draw_signal_village(scene: &mut Scene, x: f32, z: f32, found: bool) {
+    scene.on_track(x,z,0.,1.,school);
     for (i, (dx, dz)) in [(-13.,-5.),(-9.,-6.),(-5.,-3.),(-3.,-2.),(0.,-3.),(2.,1.),(7.,-2.),
         (9.,0.),(10.,5.),(6.,8.),(-4.,7.),(-8.,7.),(-13.,4.),(4.,-7.),(11.,8.)].into_iter().enumerate() {
         let p = [x+dx, 0.026, z+dz];
@@ -1851,12 +1854,16 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         rect(dc, w / 2, h / 2 - 4, 1, 9, GOLD);
         return;
     }
+    if game.school_caption>0. {
+        rect(dc,16,h-102,(w-32).max(1),48,INK);
+        label(dc,28,h-96,13,GOLD,"КОЛЯ");
+        label(dc,28,h-76,if w>=700 {17}else{13},WHITE,crate::story::KOLYA);
+        return;
+    }
     if menu.recording_time > 0.0 {
-        let index = (((crate::story::RECORDING_DURATION - menu.recording_time)
-            / crate::story::RECORDING_SEGMENT) as usize).min(crate::story::RECORDING.len() - 1);
-        let text = crate::story::RECORDING[index];
+        let text = crate::story::recording_line(menu.recording_time);
         rect(dc, 16, h - 102, (w - 32).max(1), 48, INK);
-        label(dc, 28, h - 96, 13, GOLD, "ДИКТОФОН · СЕВЕРНАЯ");
+        label(dc, 28, h - 96, 13, GOLD, "СЕВЕРНАЯ  ·  ЗАПИСЬ ЛИДЫ");
         label(dc, 28, h - 76, if w >= 700 { 17 } else { 13 }, WHITE, text);
         return;
     }
