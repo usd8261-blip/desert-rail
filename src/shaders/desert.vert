@@ -20,6 +20,13 @@ void main() {
         gl_Position = vec4(position.xy, 1.0, 1.0);
     } else {
         world = position;
+        if (sky > 2.5 && sky < 3.5) {
+            vec2 p = position.xz-lake.xy;
+            float t = light_cycle.w;
+            float fade = 1.0-smoothstep(0.65,0.99,length(p/lake.zw));
+            world.y += fade*(0.031*sin(dot(p,vec2(1.7,0.8))-2.3*t)
+                +0.015*sin(dot(p,vec2(-1.3,2.7))+2.9*t))*(0.75+0.48*weather.x);
+        }
         vec3 rel = world - eye.xyz;
         float side = rel.x * cy - rel.z * sy;
         float ahead = rel.x * sy + rel.z * cy;

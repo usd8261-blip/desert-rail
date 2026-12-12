@@ -170,7 +170,7 @@ fn main() {
         let mut ui = Ui::new(&slot);
         let mut audio = audio::Audio::new();
         let mut last = Instant::now();
-        let mut previous_keys = [false; 13];
+        let mut previous_keys = [false; 19];
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
         let mut tunnel_signal = 0.0_f32;
@@ -188,7 +188,7 @@ fn main() {
             let focused = GetForegroundWindow() == window;
             let key = |k| focused && GetAsyncKeyState(k) < 0;
             let direction = |positive, negative| i32::from(key(positive)) as f32 - i32::from(key(negative)) as f32;
-            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87), key(82)];
+            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87), key(82), key(67), key(76), key(71), key(80), key(79), key(77)];
             let pressed = |index: usize| keys[index] && !previous_keys[index];
             let cutscene = ui.village_scene.is_some();
             if let Some(time) = ui.village_scene.as_mut() {
@@ -263,6 +263,7 @@ fn main() {
                 if pressed(7) { game.select_route(route::Route::Depot); }
                 if pressed(11) { game.select_route(route::Route::Straight); }
                 if pressed(9) { game.listen(); }
+                for i in 13..19 { if pressed(i) { game.controls(i); } }
                 let forward = direction(87, 83);
                 let strafe = direction(68, 65);
                 if game.resting && (forward != 0.0 || strafe != 0.0 || keys[1] || keys[3]) {
@@ -318,7 +319,9 @@ fn main() {
             ui.recording_time = (ui.recording_time - dt).max(0.0);
             if ui.page == Page::Title { audio.stop_recording(); }
             if let Some(line) = game.driver_line.take() { audio.play_driver(line); }
-            audio.pump(ui.settings);
+            let playing = ui.page==Page::Playing;
+            let radio=if !playing { 3 } else if game.battery>0. && game.aboard { game.channel } else { 0 };
+            audio.pump(ui.settings,radio,if playing {game.rain()} else {0.},game.storm_clock);
 
             if rect.right > 0 && rect.bottom > 0
                 && let Err(error) = renderer.draw(rect.right as u32, rect.bottom as u32, &game, &ui)

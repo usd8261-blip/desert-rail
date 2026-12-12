@@ -325,8 +325,9 @@ fn buttons(ui: &Ui, w: i32, h: i32, game: &Game) -> Vec<Button> {
                 }
             } else {
                 for (i, wagon) in Wagon::ALL.into_iter().enumerate() {
+                    let col = (width-18)/4;
                     button(Choice::Wagon(wagon), wagon.label(), true, false,
-                        28 + (i % 3) as i32 * (wide + 10), 161 + (i / 3) as i32 * 103, wide, 92);
+                        28 + (i % 4) as i32 * (col + 6), 161 + (i / 4) as i32 * 103, col, 92);
                 }
             }
             let affordable = if ui.furniture_tab { game.can_craft_furniture(ui.furniture) } else { game.can_craft(ui.wagon) };
@@ -373,7 +374,7 @@ fn draw_card(dc: Handle, ui: &Ui, game: &Game, button: &Button, (wood, metal): (
     area.fill(dc, if chosen || area.contains(ui.mouse) { [51, 66, 66] } else { WELL });
     rect(dc, area.x, area.y, area.w, 2, if chosen { GOLD } else { LINE });
     center_label(dc, area, 10, 17, PAPER, button.label);
-    center_label(dc, area, 36, 13, MUTE, description);
+    center_label(dc, area, 36, if area.w<185 {11} else {13}, MUTE, description);
     let affordable = game.wood >= wood && game.metal >= metal;
     center_label(dc, area, 63, 14, if affordable { TEAL } else { RED }, &format!("Доски {wood}  ·  Металл {metal}"));
 }

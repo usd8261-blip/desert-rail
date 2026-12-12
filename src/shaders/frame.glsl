@@ -13,6 +13,9 @@ layout(std140, set = 0, binding = 0) uniform Frame {
     vec4 texture_origin;
     vec4 graphics;
     vec4 houses[3];
+    vec4 ridges[16];
+    vec4 journey;
+    vec4 sky_weather;
 };
 
 vec3 display_color(vec3 color) {

@@ -128,6 +128,7 @@ fn buffer(device: &vk::Device, name: &str, size: u64, usage: vk::BufferUsages) -
 
 struct Program {
     scene: vk::RenderPipeline,
+    glass: vk::RenderPipeline,
     overlay: vk::RenderPipeline,
     shadow: vk::RenderPipeline,
     shadow_view: vk::TextureView,
@@ -214,8 +215,8 @@ impl Program {
             label: Some("HUD shader"),
             source: vk::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/overlay.wgsl"))),
         });
-        let color_target = [Some(vk::ColorTargetState { format, blend: None, write_mask: vk::ColorWrites::ALL })];
-        let pipelines = |name, group_layouts, vertex, vertex_entry, fragment, fragment_entry, buffers, depth_test| {
+        let pipelines = |name, group_layouts, vertex, vertex_entry, fragment, fragment_entry, buffers, depth_test, glass:bool| {
+            let color_target = [Some(vk::ColorTargetState { format, blend: glass.then_some(vk::BlendState::ALPHA_BLENDING), write_mask: vk::ColorWrites::ALL })];
             let layout = device.create_pipeline_layout(&vk::PipelineLayoutDescriptor {
                 label: Some(name), bind_group_layouts: group_layouts, push_constant_ranges: &[],
             });
@@ -227,7 +228,7 @@ impl Program {
                 }),
                 primitive: vk::PrimitiveState::default(),
                 depth_stencil: Some(vk::DepthStencilState {
-                    format: DEPTH_FORMAT, depth_write_enabled: depth_test,
+                    format: DEPTH_FORMAT, depth_write_enabled: depth_test && !glass,
                     depth_compare: if depth_test { vk::CompareFunction::LessEqual } else { vk::CompareFunction::Always },
                     stencil: Default::default(), bias: Default::default(),
                 }),
@@ -238,9 +239,10 @@ impl Program {
             array_stride: size_of::<DrawVertex>() as u64, step_mode: vk::VertexStepMode::Vertex, attributes: &VERTEX_ATTRIBUTES,
         }];
         let world_layouts = [&frame_layout, &shadow_layout];
-        let scene = pipelines("World pipeline", &world_layouts[..], &scene_vertex, "main", &scene_fragment, "main", &scene_buffers, true);
+        let scene = pipelines("World pipeline", &world_layouts[..], &scene_vertex, "main", &scene_fragment, "main", &scene_buffers, true, false);
+        let glass = pipelines("Greenhouse panes", &world_layouts[..], &scene_vertex, "main", &scene_fragment, "main", &scene_buffers, true, true);
         let overlay = pipelines("HUD pipeline", &[&overlay_layout][..], &overlay_shader, "full_screen",
-            &overlay_shader, if format.is_srgb() { "draw_srgb" } else { "draw_unorm" }, &[], false);
+            &overlay_shader, if format.is_srgb() { "draw_srgb" } else { "draw_unorm" }, &[], false, false);
         let shadow_shader = device.create_shader_module(vk::ShaderModuleDescriptor {
             label: Some("Sun shadow vertex"),
             source: vk::ShaderSource::Glsl {
@@ -262,7 +264,7 @@ impl Program {
             }),
             multisample: Default::default(), multiview: None,
         });
-        Self { scene, overlay, shadow, shadow_view, shadow_group, frame_buffer, frame_group, overlay_layout }
+        Self { scene, glass, overlay, shadow, shadow_view, shadow_group, frame_buffer, frame_group, overlay_layout }
     }
 }
 
@@ -282,14 +284,19 @@ struct Frame {
     texture_origin: [f32; 4],
     graphics: [f32; 4],
     houses: [[f32; 4]; 3],
+    ridges: [[f32; 4]; 16],
+    journey: [f32;4],
+    sky_weather: [f32;4],
 }
 
 impl Frame {
     fn new(game: &Game, scene: &Scene, config: &vk::SurfaceConfiguration, settings: crate::settings::Settings) -> Self {
         let [x, y, z] = scene.eye;
         let mut houses = [[10_000.0, 10_000.0, 0.0, 0.0]; 3];
-        for (shadow, house) in houses.iter_mut().zip(game.houses_near(z, 270.0)) {
-            *shadow = [house.x + 2.0, house.z - 3.0, 0.0, 0.0];
+        let mut nearby: Vec<_> = game.houses_near(z, 270.0).collect();
+        nearby.sort_by(|a,b| (a.z-z).abs().total_cmp(&(b.z-z).abs()));
+        for (shadow, house) in houses.iter_mut().zip(nearby) {
+            *shadow = [house.x + 2.0, house.z - 3.0, if house.kind()==crate::game::SiteKind::House { 1. } else { 0. }, 0.0];
         }
         let spotlight = game.spotlight().map_or([0.0; 4], |(x,z)| [x,z,1.0,0.0]);
         let station_light = game.stations_near(z, 115.0).find(|&station| game.station_open(station))
@@ -300,11 +307,25 @@ impl Frame {
             use crate::route::Lake;
             [Lake::X, lake.z, Lake::WIDTH, Lake::LENGTH]
         });
+        let mut ridges = [[0.;4];16];
+        if lake[2]>0. && settings.effects {
+            for (i,r) in ridges.iter_mut().enumerate() {
+                let row = crate::terrain::Row::new(game,(lake[1]/4.).round() as i32+(i%8) as i32*5-17);
+                for k in 11..29 {
+                    let [rx,h,rz] = row.vertex(if i<8 {-k} else {k});
+                    if h/(rx-lake[0]).abs()>r[1]/(r[0]-lake[0]).abs().max(1.) {
+                        *r=[rx,h,rz,row.rock];
+                    }
+                }
+            }
+        }
         Self {
             eye: [x,y,z,0.0], angles: scene.angles,
             viewport: [config.width as f32 * 0.5, config.height as f32 * 0.5, scene.focal, config.format.is_srgb() as u8 as f32],
             train: [game.train_x(), game.train, game.track_yaw(game.train), 0.0],
-            spotlight, station_light, tunnel, lake, houses,
+            spotlight, station_light, tunnel, lake, houses, ridges,
+            journey: [game.origin().rem_euclid(2280) as f32,game.bridge(z),game.lit() as u8 as f32,game.motion_time],
+            sky_weather: [game.rain(),game.day_clock.min(160.-game.day_clock),game.sheltered() as u8 as f32,game.cab as u8 as f32],
             weather: [game.storm(), game.storm_clock, 0.0, 0.0],
             light_cycle: [game.darkness(), game.shot_flash * 11.1, (!game.aboard) as u8 as f32, game.day_clock],
             texture_origin: [game.origin().rem_euclid(65_536) as f32, 0.0, 0.0, 0.0],
@@ -425,10 +446,19 @@ impl Renderer {
         let corners = [[x-600.0,0.0,z-600.0],[x-600.0,0.0,z+600.0],
             [x+600.0,0.0,z+600.0],[x+600.0,0.0,z-600.0]];
         for i in [0,1,2,0,2,3] {
-            scene.vertices.push(DrawVertex::new(corners[i], [0.0,1.0,0.0], [205,151,96]));
+            let mut ground = DrawVertex::new(corners[i], [0.0,1.0,0.0], [205,151,96]);
+            ground.color[3] = -0.75;
+            scene.vertices.push(ground);
         }
         scenery(&mut scene, game, menu.settings.draw_distance());
         let constants = Frame::new(game, &scene, &self.config, menu.settings);
+        let opaque_count = scene.vertices.len() as u32;
+        // Blend complete panes back to front after the train, vegetation and terrain.
+        let distance = |pane: &[DrawVertex;6]| {
+            (0..3).map(|i| ((pane[0].position[i]+pane[2].position[i])*0.5-scene.eye[i]).powi(2)).sum::<f32>()
+        };
+        scene.panes.sort_unstable_by(|a,b| distance(b).total_cmp(&distance(a)));
+        scene.vertices.extend(scene.panes.into_iter().flatten());
         self.world_vertices = scene.vertices;
         let bytes = bytemuck::cast_slice(&self.world_vertices);
         if bytes.len() as u64 > self.vertex_capacity {
@@ -457,7 +487,7 @@ impl Renderer {
             shadows.set_pipeline(&self.program.shadow);
             shadows.set_bind_group(0, &self.program.frame_group, &[]);
             shadows.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            shadows.draw(3..self.world_vertices.len() as u32, 0..1);
+            shadows.draw(3..opaque_count, 0..1);
         }
 
         let mut pass = encoder.begin_render_pass(&vk::RenderPassDescriptor {
@@ -476,7 +506,11 @@ impl Renderer {
         pass.set_bind_group(0, &self.program.frame_group, &[]);
         pass.set_bind_group(1, &self.program.shadow_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.draw(0..self.world_vertices.len() as u32, 0..1);
+        pass.draw(0..opaque_count, 0..1);
+        if opaque_count < self.world_vertices.len() as u32 {
+            pass.set_pipeline(&self.program.glass);
+            pass.draw(opaque_count..self.world_vertices.len() as u32, 0..1);
+        }
         pass.set_pipeline(&self.program.overlay);
         pass.set_bind_group(0, &self.targets.overlay_group, &[]);
         pass.draw(0..3, 0..1);
@@ -534,7 +568,7 @@ impl Renderer {
     pub fn verify(&mut self) -> Result<String, String> {
         let w = self.config.width;
         let h = self.config.height;
-        let mut game = Game::new();
+        let mut game = Game::with_seed(11);
         let playing = Ui::playing();
         self.draw(w, h, &game, &playing)?;
         let points = [(w*7/10,h/10),(w*3/4,h*3/4)];
@@ -579,7 +613,7 @@ impl Renderer {
         let dark_tunnel = self.sample(&tunnel_game, &playing, &tunnel_points)?;
         tunnel_game.spotlight_on = true;
         let lit_tunnel = self.sample(&tunnel_game, &playing, &tunnel_points)?;
-        let mut lake_game = Game::new();
+        let mut lake_game = Game::with_seed(11);
         let lake = crate::route::Lake::near(lake_game.origin(), 967.0, 3.0).ok_or("Missing test lake")?;
         lake_game.aboard = false;
         lake_game.x = -6.5;
@@ -592,15 +626,30 @@ impl Renderer {
         let next_water = self.sample(&lake_game, &playing, &water_points)?;
         let water_animates = first_water.iter().flatten().zip(next_water.iter().flatten())
             .any(|(&a, &b)| a.abs_diff(b) >= 3);
+        let mut trip=Game::with_seed(11);
+        trip.wagons.push(crate::route::Wagon::Greenhouse);
+        trip.crops.insert(0,60.);
+        trip.train=trip.bridge(1196.);
+        trip.speed=19.;
+        let exterior=self.sample(&trip,&playing,&points)?;
+        trip.controls(13);
+        let cab=self.sample(&trip,&playing,&points)?;
+        trip.storm_clock=31.;
+        let lightning=self.sample(&trip,&playing,&points)?;
+        trip.controls(13);
+        for z in [610.,1490.,2050.] {
+            trip.train=z;
+            self.sample(&trip,&playing,&points)?;
+        }
         let brightness = |samples: &[[u8; 3]]| samples.iter().flatten().map(|&channel| u32::from(channel)).sum::<u32>();
         let close = |a: [u8; 3], b: [u8; 3]| a.into_iter().zip(b).all(|(a,b)| a.abs_diff(b) <= 2);
         if day[0][1] > 80 && day[1][0] > day[1][2] && night[0][0] + 30 < day[0][0]
             && turned != straight && storm != clear && close(aim, [255,242,211]) && close(title, [23,33,37]) && close(craft, [23,33,37])
             && brightness(&lit_tunnel) > brightness(&dark_tunnel) + 180
-            && water_animates && basic_storm != storm
+            && water_animates && basic_storm != storm && exterior!=cab && lightning!=cab
             && close(intro_start[0], [17,18,19]) && intro_start[1..] != intro_later[1..]
         {
-            Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, HUD, title, intro, crafting, graphics settings, tunnel spotlight and animated lake", self.adapter))
+            Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, HUD, title, intro, crafting, graphics settings, tunnel spotlight animated lake, bridge, cab, greenhouse, biomes and lightning", self.adapter))
         } else {
             Err(format!("Unexpected Vulkan frame: day {day:?}, night {night:?}, aim {aim:?}, title {title:?}, craft {craft:?}, dark tunnel {dark_tunnel:?}, lit tunnel {lit_tunnel:?}, lake {first_water:?} -> {next_water:?}"))
         }

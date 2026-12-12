@@ -109,7 +109,7 @@ impl Audio {
 
     pub fn stop_recording(&mut self) { self.recording_cursor = None; }
 
-    pub fn pump(&mut self, settings: Settings) {
+    pub fn pump(&mut self, settings: Settings, radio:u8, rain:f32, clock:f32) {
         if self.output.is_null() { return; }
         let size = std::mem::size_of::<Header>() as u32;
         for buffer in &mut self.buffers {
@@ -122,7 +122,7 @@ impl Audio {
                 continue;
             }
             for value in &mut buffer.pcm {
-                let mut sample = if settings.music != 0 { music(self.sample) * f32::from(settings.music) / 5.0 } else { 0.0 };
+                let mut sample = if settings.music != 0 { music(match radio {2=>self.sample/2,1=>(self.sample*2)%(RATE*24),_=>self.sample}) * f32::from(settings.music) / 5.0 } else { 0.0 };
                 for cooldown in &mut self.driver_cooldowns {
                     *cooldown = cooldown.saturating_sub(1);
                 }
@@ -144,6 +144,11 @@ impl Audio {
                 self.sample = (self.sample + 1) % (RATE * 24);
                 self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
                 let noise = (self.noise >> 16) as f32 / 32768.0 - 1.0;
+                let t=self.sample as f32/RATE as f32;
+                let static_gain=if radio==2 {0.023+0.07*(t*2.7).sin().max(0.).powi(16)} else if radio==1 {0.004} else {0.};
+                let age=(clock-31.6).rem_euclid(12.);
+                let thunder=if clock>31.6 && clock<47. {(-age*1.72).exp()} else {0.};
+                sample+=(noise*(static_gain+0.025*rain)+rain*thunder*(0.14*(t*248.).sin()+0.09*(t*295.).sin()+noise*0.08))*f32::from(settings.sound)/5.;
                 for (index, voice) in self.voices.iter_mut().enumerate() {
                     if let Some(frame) = *voice {
                         let time = frame as f32 / RATE as f32;

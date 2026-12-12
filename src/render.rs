@@ -1,5 +1,5 @@
 use crate::{DeleteObject, FillRect, Handle, Point, Rect, SelectObject, wide};
-use crate::terrain::{self, Dune, DUNE_COLUMNS, DUNE_ROWS};
+use crate::terrain;
 use crate::game::{Action, BENCH_X, BENCH_Z, DECK, Game, PUMP_PRICE, House, SiteKind, STEPS, Zombie, DAY_LENGTH, SHELTER_ENTRY, TRAIN_WIDTH_SCALE, WAGON_LENGTH};
 
 use crate::route::{FORK_LENGTH, Lake, Route, Station, Tunnel, Wagon, Furniture};
@@ -88,13 +88,40 @@ pub(crate) struct Scene {
     furniture_transform: Option<(Vertex, [Vertex; 3])>,
     emissive: bool,
     pub(crate) vertices: Vec<DrawVertex>,
+    pub(crate) panes: Vec<[DrawVertex;6]>,
+}
+
+// Clip the four upright edges without changing the collision envelope.
+fn chamfered_box(eye: Vertex, [x,y,z]: Vertex, [w,h,d]: Vertex,
+    mut emit: impl FnMut(&[Vertex], f32)) -> bool {
+    if w.min(h).min(d)<0.075 || w.max(d)>3. || (eye[0]-x).abs().max((eye[2]-z).abs())>19. {
+        return false;
+    }
+    let (a,b,c,e) = (x-w*0.5,x+w*0.5,z-d*0.5,z+d*0.5);
+    let r = (w.min(d)*0.15).min(0.055);
+    let bottom = [[a+r,y,c],[b-r,y,c],[b,y,c+r],[b,y,e-r],
+                  [b-r,y,e],[a+r,y,e],[a,y,e-r],[a,y,c+r]];
+    let top = bottom.map(|[u,v,t]| [u,v+h,t]);
+    if eye[1]>y+h { emit(&top,0.12); }
+    if eye[1]<y { emit(&bottom,-0.18); }
+    for i in 0..8 {
+        let j = (i+1)%8;
+        let [u,_,v] = bottom[i];
+        if (eye[0]-u)*(bottom[j][2]-v) > (eye[2]-v)*(bottom[j][0]-u) {
+            emit(&[bottom[i],bottom[j],top[j],top[i]], if i%2==1 {0.06} else {0.});
+        }
+    }
+    true
 }
 
 impl Scene {
     pub(crate) fn new(game: &Game, w: u32, h: u32, vertices: Vec<DrawVertex>) -> Self {
         let (sin, cos) = game.yaw.sin_cos();
         let (pitch_sin, pitch_cos) = game.pitch.sin_cos();
-        let eye = if let Some(eye) = game.edit_camera() { eye } else if game.aboard {
+        let eye = if let Some(eye) = game.edit_camera() { eye } else if game.aboard && game.cab {
+            let (s,c)=game.track_yaw(game.train).sin_cos();
+            [game.train_x()+1.08*c-2.37*s,3.22,game.train-2.37*c-1.08*s]
+        } else if game.aboard {
             let enclosure = game.tunnel_near(game.train, 16.0).map_or(0.0, |tunnel| {
                 ((game.train - tunnel.start + 16.0).min(tunnel.end() + 16.0 - game.train) / 9.0)
                     .clamp(0.0, 1.0)
@@ -111,7 +138,7 @@ impl Scene {
         Self {
             eye, angles: [sin, cos, pitch_sin, pitch_cos],
             focal: (h as f32 * 0.83).min(w as f32 * 0.95),
-            track_transform: None, furniture_transform: None, emissive: false, vertices,
+            track_transform: None, furniture_transform: None, emissive: false, vertices, panes:Vec::new(),
         }
     }
 
@@ -168,6 +195,7 @@ impl Scene {
             self.vertices.extend(triangle.map(|position| {
                 let mut vertex = DrawVertex::new(position, normal, color);
                 if self.emissive { vertex.color[3] = 2.0; }
+                else if self.track_transform.is_some() { vertex.color[3] = -3.0; }
                 vertex
             }));
         }
@@ -180,6 +208,9 @@ impl Scene {
     }
 
     fn block(&mut self, [x, y, z]: Vertex, [w, h, d]: Vertex, color: Color) {
+        if chamfered_box(self.eye,[x,y,z],[w,h,d],|points,shade| {
+            self.face(points,mix(color,if shade<0. {INK} else {WHITE},shade.abs()));
+        }) { return; }
         let (a, b) = (x - w / 2.0, x + w / 2.0);
         let (c, e) = (z - d / 2.0, z + d / 2.0);
         let t = y + h;
@@ -240,6 +271,15 @@ impl Scene {
 
 fn draw_tunnel(scene: &mut Scene, tunnel: Tunnel, blocked: bool) {
     let w = Tunnel::HALF_WIDTH;
+    for end in [tunnel.start,tunnel.end()] {
+        for s in [-1.,1.] {
+            for i in 0..7 {
+                let width = if i==0 || i==6 { 1.03 } else { 0.81 };
+                scene.block([s*(w+width*0.5),i as f32*0.54,end],[width,0.526,0.86],[106,89,76]);
+            }
+        }
+        scene.block([0.,6.46,end],[0.88,0.74,0.86],[166,137,100]);
+    }
     let profile = [(-w, -0.5), (-w, 3.75), (-3.82, 5.10), (-2.15, 6.05),
         (0.0, 6.45), (2.15, 6.05), (3.82, 5.10), (w, 3.75), (w, -0.5)];
     let outer = |(x, y): (f32, f32)| (x * 1.14, y + 0.62 * f32::from(y > 0.0));
@@ -347,8 +387,13 @@ fn draw_lake(scene: &mut Scene, lake: Lake) {
         scene.face(&[shore(step, 1.0, 0.035), shore(step + 1, 1.0, 0.035),
             shore(step + 1, 1.17, 0.016), shore(step, 1.17, 0.016)], [137, 110, 75]);
         let start = scene.vertices.len();
-        scene.face(&[[Lake::X, 0.038, lake.z], shore(step, 1.0, 0.038),
-            shore(step + 1, 1.0, 0.038)], [67, 116, 105]);
+        for ring in 0..24 {
+            let a = ring as f32/24.;
+            let b = (ring+1) as f32/24.;
+            let points = [shore(step,a,0.064),shore(step,b,0.064),
+                shore(step+1,b,0.064),shore(step+1,a,0.064)];
+            scene.face(&points[..if ring==0 {3} else {4}], [67,116,105]);
+        }
         for vertex in &mut scene.vertices[start..] { vertex.color[3] = 3.0; }
     }
     for step in [4, 5, 6, 12, 14, 18, 19, 24, 27, 31, 32, 40, 42, 43] {
@@ -358,6 +403,13 @@ fn draw_lake(scene: &mut Scene, lake: Lake) {
             let height = 0.53 + 0.33 * (step as f32 + dx * 5.0).sin().abs();
             scene.face(&[[x + dx - 0.05, 0.02, z], [x + dx + 0.05, 0.02, z + dx],
                 [x + dx * 1.8, height, z + dx * 1.4]], [108, 117, 68]);
+        }
+    }
+    for i in 0..24 {
+        let [x,_,z] = shore(i*2,1.025,0.);
+        let h = 0.21+(i%4) as f32*0.11;
+        for side in [-1.,1.] {
+            scene.face(&[[x-0.058,0.,z],[x+0.058,0.,z],[x+side*0.18,h,z+side*0.15]],[137,136,68]);
         }
     }
     scene.block([-3.8, 0.0, lake.z], [0.15, 1.65, 0.15], [104, 76, 49]);
@@ -379,10 +431,97 @@ fn draw_signal_village(scene: &mut Scene, x: f32, z: f32, found: bool) {
         }
     }
     scene.block([x,0.0,z-1.0], [1.05,0.72,0.82], [99,73,48]);
+    for dx in [-0.074,0.074] {
+        scene.cylinder([x+dx,0.851,z-1.],0.057,0.023,1,[161,157,127]);
+        scene.cylinder([x+dx,0.868,z-1.],0.021,0.015,1,[43,43,42]);
+    }
     scene.block([x,0.72,z-1.0], [0.34,0.12,0.28], [45,49,46]);
     scene.emissive = true;
     scene.block([x+0.1,0.84,z-1.0], [0.05,0.015,0.05], if found { [119,151,136] } else { GOLD });
     scene.emissive = false;
+}
+
+fn landscape(scene: &mut Scene, game: &Game, distance: f32) {
+    use terrain::{Row, STEP, roll};
+    let [x,_,z] = scene.eye;
+    let (cx,cz) = ((x/STEP).floor() as i32,(z/STEP).floor() as i32);
+    let radius = (distance.min(216.)/STEP).ceil() as i32;
+    let sites: Vec<_> = game.houses_near(z,130.).collect();
+    let mut row = Row::new(game,cz-radius);
+    for j in cz-radius..cz+radius {
+        let next = Row::new(game,j+1);
+        // Keep the walkable strip, stair landings and settlement footprints clear.
+        if (row.z-game.bridge(row.z)).abs()>50. && (row.z-z).abs()<110. && game.tunnel_near(row.z,5.).is_none()
+            && !sites.iter().any(|h| (h.z-row.z).abs()<7.)
+            && !game.signal_village().is_some_and(|(_,v)| (v-row.z).abs()<30.) {
+            let fork=game.fork_at(row.z);
+            for s in [-1,1] {
+                let chance=roll(game.loot_seed^456,s,row.index);
+                let region=game.biome(row.z);
+                if chance>0.15+row.scrub*0.52 && region!=1 { continue; }
+                let route=if s<0 {Route::Water} else {Route::Story};
+                let rail=if fork.enabled(game.dense_forks_through) {fork.track_x(row.z,route)} else {0.};
+                let px=rail+s as f32*(7.5+roll(game.loot_seed^812,s,row.index)*9.);
+                if Lake::near(game.origin(),row.z,17.).is_some_and(|l|l.depth(px,row.z)<1.25)
+                    || (fork.station().z-row.z).abs()<9. {continue;}
+                let h=0.45+roll(game.loot_seed^472,s,row.index);
+                if region==1 || region==4 || region==3 {
+                    woodland(scene,px,0.,row.z,h,region);
+                } else if chance<0.09 {
+                    let mut cactus=Model::new(scene,[px,0.,row.z],h*2.,0.);
+                    let green=[77,109,75];
+                    cactus.limb([0.,0.,0.],[0.,1.92*h,0.],[0.155,0.155],[0.108,0.108],green);
+                    for side in [-1.,1.] {
+                        let y=(0.89+0.19*side)*h;
+                        let bend=[side*0.39,y+0.1,0.];
+                        cactus.limb([0.,y,0.],bend,[0.095,0.095],[0.086,0.086],green);
+                        cactus.limb(bend,[side*0.39,y+0.52*h,0.],[0.085,0.085],[0.059,0.059],green);
+                    }
+                } else {
+                    for k in 0..9 {
+                        let (u,v)=(k as f32*2.4+h).sin_cos();
+                        scene.face(&[[px-v*0.09,0.,row.z+u*0.09],[px+v*0.09,0.,row.z-u*0.09],
+                            [px+u*h*0.53,h*(0.29+v*0.14),row.z+v*h*0.53]],[164,140,75]);
+                    }
+                }
+            }
+        }
+        let width = ((radius*radius-(j-cz)*(j-cz)) as f32).sqrt().ceil() as i32;
+        let mut a = row.vertex(cx-width);
+        let mut b = next.vertex(cx-width);
+        for i in cx-width..cx+width {
+            let c = next.vertex(i+1);
+            let d = row.vertex(i+1);
+            if a[1]+b[1]+c[1]+d[1]>0. {
+                let start = scene.vertices.len();
+                let tone = mix([205,151,96],[161,89,61],row.rock);
+                scene.face(&[a,b,d],tone);
+                scene.face(&[b,c,d],tone);
+                for v in &mut scene.vertices[start..] { v.color[3] = -1.-row.rock; }
+                let chance = roll(game.loot_seed^987,i,row.index);
+                if ((a[2]-game.bridge(a[2])).abs()>50. || a[0].abs()>88.) && (a[0]-x).abs()<95. && (a[2]-z).abs()<95. && a[1]>0.1
+                    && chance<0.035+row.scrub*0.13 {
+                    let h = 0.39+roll(game.loot_seed^42,i,row.index)*0.77;
+                    let region=game.biome(a[2]);
+                    if region==1 || region==3 || (region==4 && a[1]<19.) {
+                        woodland(scene,a[0],a[1],a[2],h,region);
+                    } else if chance<0.038 {
+                        let mut rock = Model::new(scene,a,h*8.,0.);
+                        rock.limb([0.,-0.42,0.],[0.12,h*0.62,0.],[h,h*0.81],[h*0.63,h*0.42],[126,85,62]);
+                    } else {
+                        for k in 0..7 {
+                            let (u,v) = (k as f32*2.4+h).sin_cos();
+                            scene.face(&[[a[0]-v*0.14,a[1]-0.11,a[2]+u*0.14],
+                                [a[0]+v*0.14,a[1]-0.11,a[2]-u*0.14],
+                                [a[0]+u*h,a[1]+h*(0.6+0.29*v),a[2]+v*h]],[120,122,69]);
+                        }
+                    }
+                }
+            }
+            a=d; b=c;
+        }
+        row=next;
+    }
 }
 
 pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
@@ -433,41 +572,19 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
         draw_lake(scene, lake);
     }
 
-    for i in (section / 5 - 8)..(section / 5 + 15) {
-        for side in [-1.0, 1.0] {
-            let dune = Dune::new(game.origin(), game.dense_forks_through, i, side);
-            if dune.overlaps_village(game.signal_village()) { continue; }
-            let (x, z) = (dune.x, dune.z);
-            if (z - at).abs() > distance.min(200.0) { continue; }
-            for row in 0..DUNE_ROWS {
-                for column in 0..DUNE_COLUMNS {
-                    let a = dune.vertex(column, row);
-                    let b = dune.vertex(column, row + 1);
-                    let c = dune.vertex(column + 1, row + 1);
-                    let d = dune.vertex(column + 1, row);
-                    let sand = [202, 149, 95];
-                    scene.face(&[a, b, d], sand);
-                    scene.face(&[b, c, d], sand);
-                }
-            }
-            let rock_x = x * 0.28;
-            let fork = crate::route::Fork::from_position(game.origin(), z);
-            if [Route::Water, Route::Depot].into_iter()
-                .all(|route| {
-                    let rail = if fork.enabled(game.dense_forks_through) { fork.track_x(z, route) } else { 0.0 };
-                    (rock_x - rail).abs() > 3.2
-                })
-            {
-                scene.block([rock_x, 0.0, z], [0.8, 0.44, 0.66], [137, 95, 70]);
-                scene.flat(rock_x, 0.015, z + 2.0, 2.5, 0.7, [181, 124, 80]);
-            }
-        }
-    }
+    landscape(scene, game, distance);
     for house in game.houses_near(at, distance) {
         let (x, z) = (house.x, house.z);
         match house.kind() {
             SiteKind::WaterTower => {
-                let blue = [76,125,133];
+                let blue = [68,113,119];
+                let mut tower = Model::new(scene,[x,0.,z],0.,0.);
+                tower.limb([0.,5.32,0.],[0.,6.15,0.],[1.78,1.78],[0.14,0.14],[140,69,46]);
+                for s in [-1.,1.] {
+                    for side in [-1.,1.] {
+                        tower.limb([side*0.88,0.34,s*0.98],[-side*0.88,3.24,s*0.98],[0.085,0.085],[0.085,0.085],[89,64,47]);
+                    }
+                }
                 for dx in [-0.88, 0.88] {
                     for dz in [-0.86, 0.86] {
                         scene.block([x+dx,0.0,z+dz], [0.19,3.54,0.19], [107,78,59]);
@@ -487,6 +604,9 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
                 continue;
             }
             SiteKind::Wreck => {
+                for dz in [-2.91,-1.23,0.49,2.78] {
+                    scene.block([x+x.signum()*1.35,0.33,z+dz],[0.27,2.41,0.14],[79,65,56]);
+                }
                 scene.block([x,0.22,z], [2.83,0.37,7.0], [91,79,64]);
                 for dz in [-2.64, 2.52] {
                     scene.cylinder([x,0.42,z+dz], 0.43, 3.0, 0, [95,74,60]);
@@ -511,6 +631,25 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
             0 => [166,119,90], 2 => [161,139,112], 4 => [147,112,86], _ => [139,133,106],
         };
         let door = x - x.signum() * 3.35;
+        let trim = if house.id % 3 == 0 { [51,100,98] } else { [104,58,43] };
+        scene.block([door-x.signum()*0.43,2.4,z],[1.22,0.12,2.93],trim);
+        for s in [-1.,1.] {
+            scene.block([door-x.signum()*0.21,2.06,z+s*1.16],[0.61,0.36,0.12],trim);
+            scene.block([x,2.79,z+s*3.48],[6.68,0.17,0.17],trim);
+            scene.block([x,0.08,z+s*3.48],[6.68,0.21,0.19],[96,77,64]);
+            if (at-z).abs()<58. {
+                for side in [-1.,1.] {
+                    let sx = x+side*1.29;
+                    scene.block([sx,1.04,z+s*3.51],[0.64,1.12,0.093],trim);
+                    for i in 0..6 {
+                        scene.block([sx,1.11+i as f32*0.17,z+s*3.57],[0.55,0.09,0.066],mix(trim,WHITE,0.15));
+                    }
+                }
+            }
+        }
+        let chimney = x+x.signum()*1.84;
+        scene.block([chimney,3.19,z-2.],[0.53,1.38,0.56],[127,73,53]);
+        scene.block([chimney,4.52,z-2.],[0.67,0.14,0.69],[82,64,54]);
         scene.flat(x, 0.02, z, 7.2, 7.2, [132, 95, 72]);
         for dz in [-3.35, 3.35] {
             let outer = z + dz;
@@ -573,12 +712,18 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
             draw_house_interior(scene, house, game);
         }
         if game.has_loot(house) {
+            for dx in [-0.39,0.39] {
+                scene.block([x+dx,0.03,z],[0.086,0.66,0.94],[58,61,57]);
+            }
             scene.block([x,0.0,z], [1.08,0.55,0.86], [123,83,56]);
             scene.block([x,0.55,z], [1.14,0.13,0.91], [153,112,66]);
             scene.block([x,0.34,z-0.44], [0.21,0.16,0.04], GOLD);
         }
         if let Some((px, pz)) = house.pump() {
-            let frame = [61,99,106];
+            let frame = [153,63,42];
+            scene.cylinder([px,2.17,pz],0.26,0.17,2,[193,140,75]);
+            scene.cylinder([px,2.17,pz],0.208,0.19,2,[243,214,155]);
+            scene.block([px,0.48,pz],[1.01,0.18,0.75],[221,183,124]);
             scene.block([px,0.0,pz], [1.50,0.17,0.98], [89,85,73]);
             scene.block([px,0.17,pz], [0.98,1.66,0.72], frame);
             scene.block([px,1.37,pz-0.37], [0.60,0.26,0.06], GOLD);
@@ -592,7 +737,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
             if !game.has_loot(house) { [112,100,84] } else { GOLD });
     }
     for horse in game.horses_near(at, 95.0) {
-        draw_horse(scene, horse.x, terrain::height(game.origin(), game.dense_forks_through, game.signal_village(), horse.x, horse.z), horse.z,
+        draw_horse(scene, horse.x, terrain::height(game, horse.x, horse.z), horse.z,
             (horse.id as f64 * 0.73).rem_euclid(std::f64::consts::TAU) as f32, 0.0);
     }
     if game.mounted.is_some() {
@@ -600,22 +745,104 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
     }
     for zombie in &game.zombies { draw_zombie(scene, zombie); }
     for (z, wagon, index) in game.wagon_centers(at, distance.min(220.0)) {
+        let span=game.gangway(z,index);
+        scene.on_track(span.x,span.z,span.yaw,1.,|scene| draw_gangway(scene,span.length,index==0));
         scene.on_track(game.track_x(z), z, game.track_yaw(z), TRAIN_WIDTH_SCALE, |scene| {
-            draw_wagon(scene, wagon, game.spotlight_on);
+            let pane_start=scene.panes.len();
+            let start=scene.vertices.len();
+            draw_wagon(scene,wagon,if wagon==Wagon::Spotlight {game.spotlight().is_some()} else {game.lit()},game.trim);
+            if wagon==Wagon::Greenhouse { garden_model(scene,game.crops.get(&index).copied()); }
+            if game.lit() {
+                scene.emissive=true;
+                for s in [-1.,1.] {scene.block([s*1.38,1.12,-3.35],[0.12,0.18,0.12],[255,182,77]);}
+                scene.emissive=false;
+            }
             for furniture in Furniture::ALL.into_iter().filter(|&item| game.has_wagon_furniture(index, item)) {
                 let pose = game.furniture_edit.filter(|&(at, item, _)| at == index && item == furniture)
                     .map_or_else(|| game.furniture_pose(index, furniture), |(_, _, pose)| pose);
                 scene.with_furniture(pose, |scene| draw_placeable(scene, furniture));
             }
+            let sway=(game.motion_time*4.4+index as f32*1.31).sin()*game.speed*0.00092;
+            let (s,c)=game.track_yaw(z).sin_cos();
+            for v in scene.vertices[start..].iter_mut().chain(scene.panes[pane_start..].iter_mut().flatten()) {
+                let dx=(v.position[1]-0.94).max(0.)*sway;
+                v.position[0]+=dx*c;
+                v.position[2]-=dx*s;
+            }
         });
     }
-    scene.on_track(game.train_x(), game.train, game.track_yaw(game.train), TRAIN_WIDTH_SCALE, draw_locomotive);
+    scene.on_track(game.train_x(), game.train, game.track_yaw(game.train), TRAIN_WIDTH_SCALE, |scene|draw_locomotive(scene,game));
+    journey_scenery(scene,game);
     if !game.aboard && !game.dead() && game.furniture_edit.is_none() { draw_weapon(scene, game); }
 }
 
-fn draw_locomotive(scene: &mut Scene) {
+include!("journey_render.rs");
+fn draw_gangway(scene:&mut Scene,length:f32,first:bool) {
+    use crate::game::WALK_HALF as w;
+    let iron=[57,66,65];
+    let brass=[196,136,54];
+    let half=length*0.5;
+    scene.block([0.,DECK-0.155,0.],[2.*w,0.144,length],iron);
+    let count=(length/0.23).ceil() as i32;
+    let pitch=length/count as f32;
+    for i in 0..count {
+        let z=(i as f32+0.5)*pitch-half;
+        scene.block([0.,DECK-0.04,z],[2.*w-0.11,0.04,pitch-0.012],
+            if i==0 || i==count-1 {brass} else {[137,99,66]});
+    }
+    for s in [-1.,1.] {
+        let x=s*(w-0.044);
+        let rail=|scene:&mut Scene,a:f32,b:f32| {
+            for z in [a+0.04,b-0.04] {
+                scene.block([x,DECK,z],[0.076,1.04,0.078],iron);
+            }
+            for y in [0.46,1.02] {
+                scene.block([x,DECK+y,(a+b)*0.5],[0.082,0.068,b-a],
+                    if y>1. {brass} else {iron});
+            }
+        };
+        if first {
+            rail(scene,-half,-0.65);
+            rail(scene,0.65,half);
+            for (i,y) in [0.84,0.56,0.28].into_iter().enumerate() {
+                let step=s*(w+0.24+i as f32*0.48);
+                scene.block([step,y-0.09,0.],[0.48,0.09,1.30],iron);
+                scene.block([step+s*0.215,y-0.045,0.],[0.05,0.05,1.30],brass);
+            }
+        } else { rail(scene,-half,half); }
+    }
+}
+
+fn draw_locomotive(scene: &mut Scene, game:&Game) {
     let z = 0.0;
-    let teal = [42, 111, 106];
+    let teal = livery(game.paint,[27,86,82]);
+    cab_panel(scene,game);
+    let brass = [193,134,64];
+    let iron = [44,48,50];
+    scene.cylinder([0.,2.1,3.98],0.44,0.08,2,iron);
+    scene.cylinder([0.,2.1,4.04],0.23,0.06,2,brass);
+    scene.cylinder([0.,2.1,4.08],0.14,0.04,2,iron);
+    for i in 0..12 {
+        let (s,c) = (i as f32 * std::f32::consts::TAU/12.).sin_cos();
+        scene.block([0.81*c,2.065+0.81*s,3.93],[0.07,0.07,0.06],brass);
+    }
+    for s in [-1.,1.] {
+        scene.block([1.36*s,2.39,-1.95],[0.13,0.1,2.74],brass);
+        scene.block([1.35*s,2.49,-1.96],[0.09,1.03,0.092],iron);
+        scene.block([1.36*s,1.61,-1.95],[0.075,0.56,1.18],iron);
+        for j in -2..=2 {
+            scene.block([1.405*s,1.69,-1.95+j as f32*0.19],[0.04,0.39,0.056],brass);
+        }
+        scene.cylinder([s*1.14,1.03,4.32],0.18,0.26,2,iron);
+        scene.cylinder([s*1.14,1.03,4.47],0.15,0.05,2,brass);
+        scene.cylinder([s*1.09,2.18,1.47],0.043,4.12,2,brass);
+        for dz in [-0.46,0.91,2.26,3.47] {
+            scene.block([s*1.04,2.125,dz],[0.20,0.11,0.075],iron);
+        }
+    }
+    for dz in [-2.94,-1.96,-0.98] {
+        scene.block([0.,4.28,dz],[1.41,0.06,0.10],brass);
+    }
     for x in [-1.2, 1.2] {
         for dz in [-2.8, -1.6, 1.7, 2.9] {
             scene.cylinder([x,0.49,z+dz], 0.45, 0.42, 0, [48,49,47]);
@@ -630,6 +857,7 @@ fn draw_locomotive(scene: &mut Scene) {
         }
     }
     scene.block([0.0,0.75,z-0.105], [2.95,DECK-0.75,8.71], [53,53,49]);
+    if game.wagons.is_empty() {
     for (start, end, height) in STEPS {
         scene.block([0.0,height-0.10,z+(start+end)*0.5], [1.4,0.10,end-start], GOLD);
     }
@@ -637,10 +865,11 @@ fn draw_locomotive(scene: &mut Scene) {
         scene.block([x,0.0,z-5.62], [0.10,0.28,0.10], [65,63,52]);
         scene.block([x,0.25,z-4.7], [0.10,0.59,0.10], [65,63,52]);
     }
+    }
     scene.block([0.0,1.11,z+1.6], [2.63,0.25,4.4], [69,79,73]);
     scene.cylinder([0.0,2.1,z+1.54], 1.02, 4.55, 2, teal);
     for band in [0.0, 1.43, 2.85, 3.64] {
-        scene.cylinder([0.0,2.1,z+band], 1.035, 0.11, 2, [52,72,70]);
+        scene.cylinder([0.0,2.1,z+band], 1.044, 0.066, 2, brass);
     }
     scene.cylinder([0.0,2.10,z+3.84], 0.93, 0.15, 2, [54,63,61]);
     scene.cylinder([0.0,2.10,z+3.94], 0.71, 0.085, 2, [78,88,84]);
@@ -661,7 +890,9 @@ fn draw_locomotive(scene: &mut Scene) {
         scene.block([side*1.36,0.47,z-2.24], [0.14,0.13,1.36], [137,108,76]);
         scene.cylinder([side*0.99,1.56,z+1.55], 0.11, 3.9, 2, [101,113,107]);
     }
-    scene.block([0.0,DECK,z-0.72], [2.67,2.78,0.18], teal);
+    scene.block([0.0,DECK,z-0.72], [2.67,1.43,0.18], teal);
+    scene.block([0.,2.54,-0.72],[0.81,1.35,0.18],teal);
+    scene.block([0.,3.68,-0.72],[2.67,0.21,0.18],teal);
     for side in [-1.0, 1.0] {
         let x = side * 1.25;
         scene.block([x,DECK,z-1.95], [0.18,1.43,2.7], teal);
@@ -721,6 +952,16 @@ fn draw_track(scene: &mut Scene, a: f32, b: f32, z: f32, nearby: bool, height: f
     for step in [0.5, 1.5, 2.5, 3.5] {
         let x = a + (b-a) * step / 4.0;
         if nearby {
+            if (scene.eye[2]-z).abs()<27. {
+                let mut tie = Model::new(scene,[x,height,z+step],yaw,0.);
+                for s in [-1.,1.] {
+                    let rail = s*1.12*TRAIN_WIDTH_SCALE;
+                    tie.part([rail,0.109,0.],[0.43,0.027,0.235],[66,65,58]);
+                    for dx in [-0.163,0.163] {
+                        tie.part([rail+dx,0.136,0.],[0.067,0.043,0.076],[147,115,81]);
+                    }
+                }
+            }
             Model::new(scene, [x,height,z+step], yaw, 0.0)
                 .part([0.0,0.02,0.0], [3.34 * TRAIN_WIDTH_SCALE,0.089,0.27], [106,73,55]);
         } else {
@@ -744,7 +985,12 @@ fn draw_station(scene: &mut Scene, station: Station, open: bool, cache: bool) {
     let half_x = Station::WIDTH * 0.5;
     let half_z = Station::LENGTH * 0.5;
     let gate_x = x - half_x;
-    let siding = [122,100,79];
+    let siding = [127,82,57];
+    scene.block([x,4.43,z],[3.57,0.71,7.63],[57,76,76]);
+    scene.block([x,5.14,z],[3.88,0.16,7.94],[83,98,94]);
+    for i in -3..=3 {
+        scene.block([x,4.54,z+i as f32],[3.62,0.48,0.81],[144,170,155]);
+    }
     let iron = [93,98,89];
     scene.flat(x, 0.035, z, Station::WIDTH, Station::LENGTH, [105,91,76]);
     for sign in [-1.0, 1.0] {
@@ -845,7 +1091,12 @@ fn draw_house_interior(scene: &mut Scene, house: House, game: &Game) {
 }
 
 fn furniture_table(scene: &mut Scene, x: f32, y: f32, z: f32, w: f32, d: f32) {
-    scene.block([x,y+0.77,z], [w*2.0,0.10,d*2.0], [144,99,63]);
+    for i in -2..=2 {
+        scene.block([x,y+0.77,z+i as f32*d*0.4],[w*2.,0.10,d*0.393],
+            if i%2==0 { [152,91,49] } else { [133,77,44] });
+    }
+    scene.block([x,y+0.49,z+d*0.69],[w*1.52,0.19,0.11],[103,58,36]);
+    scene.block([x,y+0.55,z+d*0.69+0.068],[0.19,0.044,0.055],GOLD);
     scene.block([x,y+0.65,z], [w*1.72,0.13,d*1.57], [115,79,53]);
     for a in [-1.0, 1.0] {
         for b in [-1.0, 1.0] {
@@ -860,7 +1111,9 @@ fn furniture_cupboard(scene: &mut Scene, x: f32, y: f32, z: f32, w: f32, d: f32)
     scene.block([x,y+1.88,z], [w*2.08,0.10,d*2.10], [142,101,65]);
     for sign in [-1.0, 1.0] {
         scene.block([x+sign*w*0.49,y+0.29,z+d], [w*0.88,1.46,0.07], [130,93,61]);
-        scene.block([x+sign*w*0.49,y+0.42,z+d+0.04], [w*0.64,1.17,0.038], [145,106,70]);
+        for dy in [0.39,1.09] {
+            scene.block([x+sign*w*0.49,y+dy,z+d+0.04],[w*0.64,0.56,0.038],[77,97,87]);
+        }
         scene.block([x+sign*w*0.18,y+0.95,z+d+0.07], [0.062,0.075,0.056], GOLD);
     }
 }
@@ -876,12 +1129,17 @@ fn draw_placeable(scene: &mut Scene, furniture: Furniture) {
                 scene.block([x,y,-0.17], [0.09,0.90,0.09], [103,70,44]);
             }
             scene.block([0.0,y+0.44,0.0], [0.50,0.085,0.48], [160,115,73]);
+            scene.block([0.,y+0.52,0.02],[0.45,0.051,0.38],[124,51,39]);
+            for x in [-0.079,0.079] {
+                scene.block([x,y+0.52,-0.18],[0.043,0.19,0.05],[88,52,36]);
+            }
             scene.block([0.0,y+0.70,-0.18], [0.48,0.19,0.09], [151,105,66]);
         }
         Furniture::Chest => {
             scene.block([0.0,y,0.0], [0.54,0.39,0.65], [121,84,54]);
             scene.block([0.0,y+0.39,0.0], [0.56,0.09,0.67], [161,116,75]);
             for x in [-0.18, 0.18] {
+                scene.block([x,y+0.39,0.],[0.07,0.105,0.69],[69,78,75]);
                 scene.block([x,y+0.05,0.329], [0.07,0.37,0.022], [82,86,80]);
             }
             scene.block([0.0,y+0.26,0.333], [0.12,0.15,0.021], GOLD);
@@ -889,34 +1147,121 @@ fn draw_placeable(scene: &mut Scene, furniture: Furniture) {
     }
 }
 
-fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
-    let z = 0.0;
-    let (entry_z, entry_width) = kind.entry();
-    for (x, height) in [(2.62,0.28), (2.14,0.56), (1.66,0.84)] {
-        scene.block([x,height-0.085,entry_z], [0.48,0.085,entry_width*2.0], GOLD);
-    }
-    for x in [-1.2, 1.2] {
-        for offset in [-2.45, 2.45] {
-            scene.cylinder([x,0.47,z+offset], 0.43, 0.44, 0, [48,49,47]);
+fn carriage_roof(scene: &mut Scene, eave: f32, half: f32) {
+    // A continuous arched skin with a timber liner and standing seams.
+    let point = |i: i32, z: f32, lift: f32| {
+        let t = i as f32 / 5.;
+        [1.49*t, eave + 0.32*(1.-t*t) + lift, z]
+    };
+    for i in -5..5 {
+        let panel = |a,b,h| [point(i,a,h),point(i+1,a,h),point(i+1,b,h),point(i,b,h)];
+        scene.face(&panel(-half,half,0.),[62,73,75]);
+        scene.face(&panel(-half,half,-0.09),[117,88,61]);
+        for z in [-half,half] {
+            scene.face(&[point(i,z,0.),point(i+1,z,0.),point(i+1,z,-0.09),point(i,z,-0.09)],[45,52,54]);
+        }
+        if scene.eye[2].abs()<45. {
+            for j in -2..=2 {
+                let z = j as f32 * half * 0.41;
+                scene.face(&panel(z-0.031,z+0.031,0.013),[105,114,109]);
+            }
         }
     }
-    scene.block([0.0,0.70,z], [2.84,0.24,WAGON_LENGTH], [64,66,63]);
-    for index in -6..=6 {
-        let plank = if index % 2 == 0 { [151,102,65] } else { [128,86,59] };
-        scene.block([0.0,0.94,z+index as f32*0.533], [2.84,DECK-0.94,0.52], plank);
+    for s in [-1.,1.] {
+        scene.block([s*1.46,eave-0.11,0.],[0.085,0.13,half*2.],[41,48,48]);
     }
-    for x in [-1.34, 1.34] {
-        scene.block([x,0.97,z], [0.15,0.14,WAGON_LENGTH], [95,101,96]);
-        for offset in [-3.3, 0.0, 3.3] {
-            scene.block([x,DECK,z+offset], [0.12,0.19,0.15], [95,101,96]);
+}
+
+fn wagon_chassis(scene: &mut Scene, kind: Wagon, trim: Color) {
+    let iron = [49,52,52];
+    let detail = scene.eye[2].abs()<36.;
+    let (entry, width) = kind.entry();
+    scene.block([0.,0.87,0.],[2.78,0.09,WAGON_LENGTH],iron);
+    scene.block([0.,0.71,0.],[0.29,0.19,WAGON_LENGTH+1.23],iron);
+    for i in -8..=8 {
+        let tone = [124,92,66].map(|v| v + ((i+8)*7%19) as u8);
+        let pitch = WAGON_LENGTH/17.;
+        scene.block([0.,0.96,i as f32*pitch],[2.77,DECK-0.96,pitch-0.009],tone);
+    }
+    for s in [-1.,1.] {
+        scene.block([0.,0.69,s*3.39],[2.86,0.32,0.18],iron);
+        scene.block([0.,0.663,s*3.86],[0.43,0.24,0.31],[78,64,53]);
+        scene.block([s*1.36,0.72,0.],[0.105,0.35,WAGON_LENGTH],iron);
+        for y in [0.72,1.005] {
+            scene.block([s*1.36,y,0.],[0.19,0.055,WAGON_LENGTH],trim);
         }
+        for end in [-1.,1.] {
+            let z = end*2.22;
+            for offset in [-0.46,0.46] {
+                let wheel = z+offset;
+                scene.cylinder([s*1.12,0.58,wheel],0.32,0.19,0,[52,54,55]);
+                if detail {
+                    scene.cylinder([s*1.03,0.58,wheel],0.351,0.042,0,[100,101,96]);
+                    scene.cylinder([s*1.22,0.58,wheel],0.265,0.029,0,[80,75,68]);
+                    scene.cylinder([s*1.31,0.58,wheel],0.107,0.20,0,iron);
+                    scene.block([s*1.405,0.475,wheel],[0.13,0.207,0.196],[91,82,69]);
+                }
+            }
+            scene.block([s*1.33,0.608,z],[0.135,0.117,1.32],iron);
+            if detail {
+                for j in 0..4 {
+                    scene.block([s*1.34,0.56-j as f32*0.047,z],[0.115,0.04,0.72-j as f32*0.105],[95,89,78]);
+                }
+                scene.block([s*1.346,0.39,z],[0.139,0.27,0.11],iron);
+            }
+        }
+        if detail {
+            for i in -5..=5 {
+                scene.block([s*1.422,0.868,i as f32*0.64],[0.027,0.047,0.048],[144,129,105]);
+            }
+        }
+        let edge = entry+s*(width-0.065);
+        scene.face(&[[1.39,0.95,edge],[2.85,0.246,edge],[2.85,0.131,edge],[1.39,0.827,edge]],iron);
     }
-    scene.block([0.0,0.76,z], [0.25,0.16,WAGON_LENGTH+1.23], [64,63,58]);
+    for (x,y) in [(2.62,0.28),(2.14,0.56),(1.66,0.84)] {
+        scene.block([x,y-0.085,entry],[0.48,0.085,width*2.],[99,86,71]);
+        scene.block([x+0.224,y-0.08,entry],[0.04,0.083,width*2.],[207,149,62]);
+    }
+}
+
+fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool, paint:u8) {
+    let detail = scene.eye[2].abs()<36.;
+    let trim = match kind {
+        Wagon::Greenhouse=>[80,130,77],
+        Wagon::Water => [100,166,171], Wagon::Workshop => [196,118,54],
+        Wagon::Cargo => [157,70,42], Wagon::Shelter => [204,171,107],
+        Wagon::Spotlight => [178,167,122], Wagon::Flatbed => [136,86,59],
+    };
+    let trim=livery(paint,trim);
+    wagon_chassis(scene,kind,trim);
     match kind {
-        Wagon::Flatbed => {}
+        Wagon::Greenhouse => {},
+        Wagon::Flatbed => {
+            for s in [-1.,1.] {
+                for i in -3..=3 {
+                    let z = i as f32*0.94;
+                    if s>0. && z>2.5 { continue; }
+                    scene.block([s*1.41,0.87,z],[0.137,0.29,0.18],[83,73,62]);
+                    scene.block([s*1.41,1.16,z],[0.107,0.036,0.142],[39,40,37]);
+                }
+            }
+        }
         Wagon::Water => {
+            for s in [-1.,1.] {
+                scene.cylinder([0.,2.22,s*2.31],0.81,0.096,2,[69,115,126]);
+                scene.cylinder([0.,2.22,s*2.368],0.67,0.05,2,[62,104,111]);
+                for dz in [-1.76,1.76] {
+                    scene.block([s*0.85,DECK,dz],[0.14,0.85,0.15],[69,78,76]);
+                }
+                scene.cylinder([s*0.256,2.13,-2.433],0.032,2.01,1,[60,69,67]);
+            }
+            for i in 0..6 {
+                scene.block([0.,1.33+i as f32*0.315,-2.433],[0.56,0.042,0.057],[122,130,115]);
+            }
+            scene.cylinder([0.,3.15,0.],0.35,0.22,1,[52,78,79]);
+            scene.cylinder([0.,3.29,0.],0.39,0.075,1,trim);
             scene.block([0.0,1.11,0.0], [1.92,0.30,4.8], [72,92,95]);
-            scene.cylinder([0.0,2.22,0.0], 0.91, 4.6, 2, [74,131,144]);
+            scene.cylinder([0.0,2.22,0.0], 0.91, 4.6, 2, livery(paint,[74,131,144]));
             for dz in [-1.76, 1.76] {
                 scene.cylinder([0.0,2.22,dz], 0.94, 0.15, 2, [135,158,150]);
             }
@@ -928,7 +1273,7 @@ fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
             let cargo = kind == Wagon::Cargo;
             let extra_headroom = if cargo { 0.0 } else { 0.45 };
             let entry = if cargo { 0.62 } else { SHELTER_ENTRY };
-            let wall = if cargo { [147,97,57] } else { [84,123,111] };
+            let wall = livery(paint,if cargo { [147,97,57] } else { [84,123,111] });
             let edge = if cargo { [115,78,50] } else { [55,91,85] };
             for x in [-1.30, 1.30] {
                 for side in [-1.0, 1.0] {
@@ -962,20 +1307,60 @@ fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
                     scene.block([x*1.07,2.48,z], [0.025,0.12,1.49], edge);
                 }
             }
-            let roof = [76,87,83];
-            Model::new(scene, [0.0,0.0,0.0], 0.0, 0.0).part([0.0,3.29 + extra_headroom,0.0], [2.91,0.18,5.84], roof);
-            scene.block([0.0,3.47 + extra_headroom,0.0], [2.39,0.085,5.76], [101,112,101]);
+            let eave = 3.36+extra_headroom;
+            carriage_roof(scene,eave,3.06);
+            for end in [-1.,1.] {
+                let z = end*2.85;
+                let top = |x: f32| [x,eave+0.24-0.32*(x/1.49).powi(2),z];
+                for i in -5..5 {
+                    let a = i as f32*0.27;
+                    let b = a+0.27;
+                    scene.face(&[[a,eave-0.16,z],[b,eave-0.16,z],top(b),top(a)],wall);
+                }
+                scene.block([0.,eave-0.17,z],[2.76,0.11,0.135],edge);
+            }
+            for s in [-1.,1.] {
+                let x = s*1.395;
+                scene.block([x,3.14+extra_headroom,0.],[0.056,0.089,5.78],trim);
+                for end in [-1.,1.] {
+                    let z = end*(entry+2.84)*0.5;
+                    if detail {
+                        for i in 1..if cargo {13} else {7} {
+                            scene.block([x,DECK+i as f32*0.164,z],[0.023,0.015,2.84-entry],edge);
+                        }
+                    }
+                    if cargo {
+                        let a = end*(entry+0.09);
+                        let b = end*2.76;
+                        scene.face(&[[s*1.419,1.17,a],[s*1.419,1.34,a],
+                            [s*1.419,3.22,b],[s*1.419,3.05,b]],[68,61,51]);
+                    } else {
+                        scene.block([x,2.09,z],[0.092,0.087,1.34],trim);
+                        scene.block([x,2.97,z],[0.12,0.095,1.39],edge);
+                        scene.block([x,2.72,z],[0.039,0.036,1.12],edge);
+                    }
+                }
+            }
             if cargo {
                 for z in [-2.24, 2.24] {
-                    scene.block([0.0,DECK,z], [2.21,0.48,0.95], [114,78,50]);
-                    scene.block([0.0,1.59,z], [2.27,0.095,1.0], [146,109,66]);
-                    scene.block([0.63,1.69,z], [0.84,0.38,0.70], [125,84,53]);
-                    scene.block([-0.54,1.69,z], [0.82,0.43,0.67], [104,90,66]);
+                    for side in [-1.,1.] {
+                        let x=side*0.835;
+                        scene.block([x,DECK,z],[0.58,0.58,1.07],[122,81,48]);
+                        scene.block([x,1.69,z],[0.61,0.08,1.12],[159,110,66]);
+                        scene.block([x,1.77,z],[0.52,0.41,0.82],[117,91,65]);
+                        for d in [-0.32,0.32] {
+                            scene.block([x,1.76,z+d],[0.535,0.44,0.047],[69,72,65]);
+                        }
+                    }
                 }
             } else {
                 for z in [-2.81, 2.81] {
-                    scene.block([0.0,DECK,z], [2.58,2.62,0.17], wall);
-                    scene.block([0.0,DECK+0.69,z], [2.52,0.10,0.19], edge);
+                    for s in [-1.,1.] {
+                        scene.block([s*0.90,DECK,z],[0.78,2.62,0.17],wall);
+                        scene.block([s*0.53,DECK,z],[0.08,2.18,0.22],edge);
+                    }
+                    scene.block([0.,DECK+2.18,z],[1.08,0.44,0.17],wall);
+                    scene.block([0.,DECK+2.13,z],[1.15,0.08,0.23],trim);
                 }
                 for side in [-1.0, 1.0] {
                     for (x, y) in [(1.52, 0.82), (2.74, 0.24)] {
@@ -988,28 +1373,67 @@ fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool) {
                     scene.block([0.75,DECK,z], [0.60,0.26,0.12], [96,72,48]);
                 }
                 scene.block([0.75,DECK+0.26,-1.66], [0.67,0.12,1.74], [162,136,92]);
+                scene.block([0.75,DECK+0.37,-1.34],[0.684,0.079,1.04],[97,61,44]);
+                for z in [-1.73,-1.64] {
+                    scene.block([0.75,DECK+0.448,z],[0.68,0.008,0.04],[192,163,111]);
+                }
+                for z in [-1.68,1.68] {
+                    scene.cylinder([0.,3.71,z],0.22,0.12,1,[90,73,52]);
+                    scene.emissive=lamp_on;
+                    scene.cylinder([0.,3.616,z],0.15,0.10,1,if lamp_on {[242,206,142]} else {[81,77,64]});
+                    scene.emissive=false;
+                }
                 scene.block([0.75,DECK+0.38,-2.28], [0.49,0.11,0.37], [207,188,144]);
             }
         }
         Wagon::Workshop => {
+            for y in [1.22,1.49] {
+                scene.block([0.,y,0.43],[1.36,0.235,0.06],trim);
+                scene.block([0.,y+0.09,0.48],[0.37,0.051,0.06],[47,51,50]);
+            }
             for x in [-1.22, 1.22] {
                 for dz in [-2.5, 2.5] {
                     scene.block([x,1.11,dz], [0.15,2.38,0.15], [121,81,55]);
                 }
                 scene.block([x,1.11,-0.05], [0.15,0.86,5.1], [116,86,57]);
             }
-            scene.block([0.0,3.49,0.0], [2.83,0.15,5.4], [151,119,76]);
+            carriage_roof(scene,3.54,2.7);
+            for s in [-1.,1.] {
+                scene.block([s*1.22,3.31,0.],[0.159,0.17,5.21],[92,66,46]);
+                for end in [-1.,1.] {
+                    let x = s*1.23;
+                    scene.face(&[[x,2.59,end*2.48],[x,2.78,end*2.48],
+                        [x,3.33,end*1.93],[x,3.33,end*1.74]],[139,93,57]);
+                }
+            }
+            scene.cylinder([0.,3.32,0.],0.204,0.16,1,[70,73,64]);
+            scene.cylinder([0.,3.22,0.],0.13,0.11,1,[241,201,127]);
             scene.block([0.0,1.11,0.0], [1.55,0.74,0.85], [106,72,48]);
             scene.block([0.0,1.85,0.0], [1.72,0.14,0.96], [135,95,58]);
             scene.block([0.28,1.99,0.0], [0.51,0.24,0.37], [88,101,100]);
         }
         Wagon::Spotlight => {
+            scene.cylinder([0.,1.83,0.],0.59,0.14,1,[51,58,57]);
+            scene.cylinder([0.,1.96,0.],0.32,0.18,1,trim);
+            scene.block([0.,2.71,0.],[1.56,0.14,0.15],trim);
+            for s in [-1.,1.] {
+                scene.cylinder([s*0.73,2.95,-0.14],0.315,0.18,2,[51,58,57]);
+                scene.cylinder([s*0.73,2.95,-0.26],0.217,0.12,2,[73,81,76]);
+                for i in -2..=2 {
+                    scene.block([s*0.872,1.25,0.2*i as f32],[0.04,0.36,0.08],[43,55,50]);
+                }
+            }
+            for x in [-0.73,0.73] {
+                scene.cylinder([x,2.95,0.36],0.41,0.084,2,trim);
+            }
             scene.block([0.0,1.11,0.0], [1.74,0.68,1.55], [86,101,93]);
             scene.cylinder([0.0,2.36,0.0], 0.17, 1.24, 1, [114,124,111]);
             for x in [-0.73, 0.73] {
                 scene.cylinder([x,2.95,0.16], 0.38, 0.47, 2, [91,103,99]);
+                scene.emissive = lamp_on;
                 scene.cylinder([x,2.95,0.43], 0.30, 0.10, 2,
                     if lamp_on { [255,227,151] } else { [109,117,105] });
+                scene.emissive = false;
             }
         }
     }
@@ -1059,6 +1483,14 @@ impl<'a> Model<'a> {
     }
 
     fn part(&mut self, [x, y, z]: Vertex, [width, height, depth]: Vertex, color: Color) {
+        if chamfered_box(self.eye,[x,y,z],[width,height,depth],|points,shade| {
+            let mut world = [[0.;3];8];
+            for (p,out) in points.iter().zip(&mut world) {
+                *out = std::array::from_fn(|i|
+                    self.origin[i]+(0..3).map(|j|self.axes[j][i]*p[j]).sum::<f32>());
+            }
+            self.scene.face(&world[..points.len()],mix(color,if shade<0. {INK} else {WHITE},shade.abs()));
+        }) { return; }
         let [a, b] = [x - width * 0.5, x + width * 0.5];
         let [c, d] = [z - depth * 0.5, z + depth * 0.5];
         let t = y + height;
@@ -1101,8 +1533,8 @@ fn draw_weapon(scene: &mut Scene, game: &Game) {
     let mut model = Model::new(scene, [game.x,game.eye_height(),game.z], game.yaw, game.pitch);
     let kick = (game.shot_flash / 0.09).clamp(0.0, 1.0).powi(2);
     let origin = |[x, y, z]: Vertex| [x + 0.30, y + z * kick * 0.14, z - kick * 0.11];
-    let steel = [49, 61, 64];
-    let walnut = [114, 72, 43];
+    let steel = [39, 51, 59];
+    let walnut = [139, 65, 36];
     let casing = [158, 111, 63];
     for (from, to, start, end, color) in [
         ([0.0,-0.27,0.68], [0.0,-0.27,1.40], [0.094,0.094], [0.060,0.060], steel),
@@ -1115,6 +1547,9 @@ fn draw_weapon(scene: &mut Scene, game: &Game) {
         model.limb(origin(from), origin(to), start, end, color);
     }
     let mut part = |at, size, color| model.part(origin(at), size, color);
+    for z in [0.49,0.69] {
+        part([0.,-0.386,z],[0.139,0.154,0.023],[196,142,72]);
+    }
     part([0.0,-0.38,0.60], [0.13,0.146,0.29], steel);
     part([0.067,-0.344,0.61], [0.018,0.083,0.21], [111,122,116]);
     part([0.079,-0.319,0.57], [0.018,0.030,0.032], casing);
@@ -1134,22 +1569,30 @@ fn draw_weapon(scene: &mut Scene, game: &Game) {
 
 fn draw_horse(scene: &mut Scene, x: f32, y: f32, z: f32, yaw: f32, stride: f32) {
     let mut model = Model::new(scene, [x,y,z], yaw, 0.0);
-    let mut part = |at, size, color| model.part(at, size, color);
-
-    let coat = [131,80,54];
-    let mane = [64,49,38];
-    for lx in [-0.30_f32, 0.30] {
-        for lz in [-0.64_f32, 0.68] {
+    let coat = [151,78,43];
+    let mane = [55,38,33];
+    for lx in [-0.27_f32, 0.27] {
+        for lz in [-0.61_f32, 0.62] {
             let swing = stride * lx.signum() * lz.signum();
             let lift = swing.max(0.0);
-            part([lx,0.12+lift,lz+swing], [0.19,1.08-lift,0.22], coat);
-            part([lx,lift,lz+0.025+swing], [0.23,0.14,0.29], mane);
+            let knee = [lx,0.61+lift*0.5,lz+0.13*lz.signum()+swing*0.5];
+            let ankle = [lx,0.14+lift,lz+swing];
+            model.limb([lx*0.74,1.34,lz],knee,[0.19,0.23],[0.093,0.10],coat);
+            model.limb(knee,ankle,[0.09,0.095],[0.071,0.075],[91,52,36]);
+            model.limb(ankle,[lx,lift,lz+swing+0.04],[0.09,0.1],[0.117,0.144],mane);
         }
+        model.part([lx*1.49,1.23,-0.21],[0.14,0.36,0.47],[98,52,37]);
+        model.part([lx*1.51,1.38,-0.21],[0.15,0.14,0.49],[139,76,44]);
+        model.part([lx*1.82,1.32,-0.21],[0.032,0.095,0.072],GOLD);
     }
+    model.limb([0.,1.49,-0.84],[0.,0.61,-1.23],[0.14,0.13],[0.071,0.057],mane);
+    model.limb([0.,1.68,0.42],[0.,2.28,0.88],[0.09,0.15],[0.064,0.12],mane);
+    let mut part = |at, size, color| model.part(at, size, color);
+    part([0.,2.19,1.48],[0.082,0.037,0.26],[221,200,158]);
     part([0.0,1.12,-0.56], [0.72,0.46,0.48], coat);
     part([0.0,1.96,1.57], [0.41,0.27,0.25], [109,70,53]);
     part([0.0,1.75,0.58], [0.33,0.48,0.22], mane);
-    part([0.0,0.62,-1.01], [0.17,0.66,0.18], mane);
+
     part([0.0,1.65,-0.09], [0.95,0.11,0.66], [143,56,48]);
     part([0.0,1.75,-0.09], [0.55,0.13,0.56], mane);
     for lx in [-0.15, 0.15] {
@@ -1160,6 +1603,33 @@ fn draw_horse(scene: &mut Scene, x: f32, y: f32, z: f32, yaw: f32, stride: f32) 
     model.limb([0.0,1.35,0.52], [0.0,1.44,0.96], [0.40,0.44], [0.23,0.32], coat);
     model.limb([0.0,1.50,0.56], [0.0,2.13,1.01], [0.25,0.34], [0.19,0.22], coat);
     model.limb([0.0,2.18,0.93], [0.0,2.08,1.62], [0.23,0.22], [0.18,0.12], coat);
+}
+
+#[test]
+fn model_geometry_is_finite() {
+    let game = Game::with_seed(42);
+    let mut scene = Scene::new(&game,1280,720,Vec::new());
+    for eye in [[3.,2.,4.],[-5.,6.,-24.],[2.,3.,58.]] {
+        scene.eye = eye;
+        scene.vertices.clear();
+        draw_locomotive(&mut scene,&game);
+        for kind in Wagon::ALL {
+            for lit in [false,true] {
+                draw_wagon(&mut scene,kind,lit,0);
+                assert!(!scene.emissive);
+            }
+        }
+        for item in Furniture::ALL { draw_placeable(&mut scene,item); }
+        for stride in [-0.26,0.,0.26] { draw_horse(&mut scene,0.,0.,0.,0.,stride); }
+        draw_weapon(&mut scene,&game);
+        draw_track(&mut scene,0.,0.,0.,true,0.);
+        assert!(!scene.vertices.is_empty());
+        assert_eq!(scene.vertices.len()%3,0);
+        for v in &scene.vertices {
+            assert!(v.position.into_iter().chain(v.normal).all(f32::is_finite));
+            assert!(v.normal.iter().any(|n| n.abs()>1e-10));
+        }
+    }
 }
 
 pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
@@ -1264,6 +1734,22 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     }
 
 
+    if game.aboard {
+        rect(dc,16,218,206,100,INK);
+        label(dc,26,223,14,GOLD,&format!("АКБ {:.0}% · {}",game.battery,if game.generator {"Ген. вкл"}else{"Ген. выкл"}));
+        label(dc,26,246,13,WHITE,"C Кабина   G Генератор");
+        label(dc,26,268,13,WHITE,if game.lit() {"L Свет вкл   M Канал"}else{"L Свет выкл   M Канал"});
+        label(dc,26,290,13,WHITE,"P Цвет   O Вагоны");
+        if game.cab {
+            rect(dc,16,321,206,51,INK);
+            label(dc,26,325,14,GOLD,&format!("Котёл {:.1} бар",game.pressure));
+            label(dc,26,347,13,WHITE,if game.throttle>0. {"Тяга"} else if game.throttle<0. {"Торможение"} else {"Свободный ход"});
+        }
+    }
+    let region=game.biome(if game.aboard {game.train}else{game.z});
+    let climate=if game.rain()>0.1 {"Гроза"} else if game.day_clock<10. || game.day_clock>154. {"Туман"} else {"Ясно"};
+    rect(dc,dash_x,dash_y-25,238,24,INK);
+    label(dc,dash_x+12,dash_y-22,14,dim,&format!("{} · {}",["Пустыня","Лес","Каньон","Болота","Снежные горы"][region],if game.storm()>0. {"Буря"} else {climate}));
     let controls = if game.aboard { [("W", "Тяга"), ("S", "Тормоз"), ("E", "Выйти"), ("T", "Радио")] }
         else if game.mounted.is_some() { [("WASD", "Верхом"), ("E", "Спешиться"), ("ЛКМ", "Огонь"), ("Esc", "Меню")] }
         else { [("WASD", "Ходьба"), ("Пробел", "Прыжок"), ("E", "Действие"), ("ЛКМ", "Огонь")] };
@@ -1317,6 +1803,7 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         Some(Action::Craft) => "E — открыть чертежи верстака",
         Some(Action::PlaceFurniture(_)) => "E — обставить вагон",
         Some(Action::FindFurniture(_, _)) => "E — забрать мебель",
+        Some(Action::WagonService(Wagon::Greenhouse)) => "E — посеять за 1 воду / проверить рост / собрать",
         Some(Action::WagonService(Wagon::Water)) => "E — наполнить флягу из цистерны",
         Some(Action::WagonService(Wagon::Workshop)) => "E — отремонтировать поезд за 2 металлолома",
         Some(Action::WagonService(Wagon::Spotlight)) if game.spotlight_on => "E — выключить прожектор",
@@ -1337,6 +1824,8 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         Some(Action::Trade) => "Топливный автомат  ·  Нужно 3 металлолома",
         Some(Action::Mount(_)) => "E — сесть на лошадь",
         Some(Action::Dismount) => "E — спешиться",
+        None if !game.aboard && game.near_ladder() && !game.wagons.is_empty() && game.y<DECK-0.1 =>
+            "Поднимись по боковым ступеням между кабиной и вагоном",
         None if !game.aboard && game.near_ladder() => "Войди через заднюю дверь кабины",
         None if !game.aboard && game.mounted.is_none() && game.near_train() && game.y < DECK =>
             "Ступени в кабину находятся позади локомотива",

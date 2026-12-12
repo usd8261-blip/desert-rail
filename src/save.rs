@@ -276,6 +276,7 @@ impl Game {
         self.fuel_patch_remaining.write(&mut bytes);
         self.signal_site.write(&mut bytes);
         self.signal_stage.write(&mut bytes);
+        encode!(self, &mut bytes; battery, lights, generator, paint, trim, channel, crops, pressure);
         checksum(&bytes).write(&mut bytes);
         bytes
     }
@@ -345,6 +346,13 @@ impl Game {
         if header == HEADER {
             game.signal_site = i64::read(&mut payload)?;
             game.signal_stage = u8::read(&mut payload)?;
+            if !payload.is_empty() {
+                decode!(game, &mut payload; battery, lights, generator, paint, trim, channel, crops, pressure);
+                if !(0.0..=100.0).contains(&game.battery) || game.paint>=5 || game.trim>=5 || game.channel>=3
+                    || !(0.0..=12.0).contains(&game.pressure)
+                    || game.crops.iter().any(|(&i,p)| game.wagons.get(i as usize)!=Some(&Wagon::Greenhouse)
+                        || !(0.0..=60.0).contains(p)) { return Err(invalid()); }
+            }
             if game.signal_site < 0 || game.signal_stage > 3 { return Err(invalid()); }
         }
         if !payload.is_empty() || game.dead() || game.aboard && game.mounted.is_some()
@@ -362,6 +370,24 @@ impl Game {
 mod tests {
     use super::*;
     use crate::route::{Fork, Furniture};
+
+    #[test]
+    fn journey_and_pre_journey_saves() {
+        let mut game=Game::with_seed(11);
+        let mut old=game.encode();
+        old.truncate(old.len()-4-4-2-3-4-4);
+        checksum(&old).write(&mut old);
+        assert_eq!(Game::decode(&old).unwrap().battery,85.);
+        game.wagons.push(Wagon::Greenhouse);
+        game.crops.insert(0,39.);
+        game.battery=44.;
+        game.channel=2;
+        game.paint=3;
+        game.trim=4;
+        let saved=Game::decode(&game.encode()).unwrap();
+        assert_eq!((saved.battery,saved.channel,saved.paint,saved.trim),(44.,2,3,4));
+        assert_eq!(saved.crops[&0],39.);
+    }
 
     #[test]
     fn existing_junctions_are_kept_and_new_ones_are_sparse() {
