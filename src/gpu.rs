@@ -451,6 +451,21 @@ impl Renderer {
             let (pitch_sin, pitch_cos) = pitch.sin_cos();
             scene.eye = [x + side * radius, height, game.train + forward * radius];
             scene.angles = [sin, cos, pitch_sin, pitch_cos];
+            if intro {
+                let t=menu.intro_elapsed;
+                if (35.0..51.0).contains(&t) || (125.0..132.0).contains(&t) {
+                    let pull=if t<51. {(t-35.)*0.024}else{(t-125.)*0.08};
+                    scene.eye=[x+0.31,2.95,game.train-1.82-pull];
+                    scene.angles=[0.,1.,0.035,0.9993873];
+                } else if (82.0..100.0).contains(&t) {
+                    scene.eye=[x,0.76,game.train+6.+(t-82.)*0.21];
+                    scene.angles=[0.,-1.,0.18,0.9836666];
+                } else if (100.0..125.0).contains(&t) {
+                    scene.eye=[x+1.08,3.22,game.train-2.37];
+                    let yaw=-0.42+(t-100.)*0.02;
+                    scene.angles=[yaw.sin(),yaw.cos(),-0.09,0.9959418];
+                }
+            }
         }
         scene.vertices.clear();
 

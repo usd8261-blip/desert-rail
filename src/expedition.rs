@@ -11,6 +11,7 @@ impl Game {
         }).min_by_key(|t|(t.0-d).abs()).unwrap()
     }
     pub fn marker(&self)->String {
+        if let Some((name,_))=self.village_clue(){return format!("Q  ·  {name}");}
         if self.aboard && self.reverse && !self.sidings.is_empty(){return format!("До сцепки · {:.1} м",self.clearance());}
         let z=if self.aboard{self.train}else{self.z};
         let (p,i,c)=self.site(z);
@@ -46,6 +47,7 @@ impl Game {
         })
     }
     pub fn explore(&mut self){
+        if let Some((_,line))=self.village_clue(){self.message(line);self.notice_time=6.;return;}
         if let Some((x,z,y))=self.ladder(){
             (self.x,self.z,self.y)=(x,z,y);self.vertical_speed=0.;self.grounded=true;return;
         }

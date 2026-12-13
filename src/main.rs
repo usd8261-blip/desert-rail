@@ -170,7 +170,7 @@ fn main() {
         let mut ui = Ui::new(&slot);
         let mut audio = audio::Audio::new();
         let mut last = Instant::now();
-        let mut narrating = false;
+        let mut narrating = None;
         let mut previous_keys = [false; 28];
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
@@ -196,7 +196,7 @@ fn main() {
                 *time += dt;
                 if *time >= story::ARRIVAL_LENGTH || pressed(0) || pressed(10) {
                     ui.village_scene = None;
-                    game.message("Справа от путей, на площади, стоит ящик. На нём диктофон.");
+                    game.message("Диктофон на ящике справа. Q — осмотреть вещи.");
                     suppress_fire = true;
                 }
             }
@@ -211,7 +211,11 @@ fn main() {
             }
             let was_playing = ui.page == Page::Playing && !cutscene && !managing && game.yard.is_none();
             if focused && ui.page == Page::Intro {
-                ui.intro_elapsed += dt;
+                if pressed(3) {
+                    ui.intro_elapsed=ui::next_cue(ui.intro_elapsed);
+                    narrating=None;
+                    audio.stop_recording();
+                } else {ui.intro_elapsed += dt;}
                 if ui.intro_elapsed >= ui::INTRO_LENGTH || pressed(10) || pressed(0) {
                     ui.apply(ui::Choice::StartJourney, &mut game, &slot);
                     autosave_elapsed = 0.0;
@@ -275,7 +279,13 @@ fn main() {
                 if pressed(11) { game.select_route(route::Route::Straight); }
                 if pressed(9) { game.listen(); }
                 if pressed(26) && game.aboard {if game.speed==0. {game.reverse=!game.reverse;if !game.cab {game.yaw=game.track_yaw(game.train)+if game.reverse{std::f32::consts::PI}else{0.};}}else{game.message("Сначала останови поезд");}}
-                if pressed(27) && !game.aboard {game.explore();}
+                if pressed(27) && !game.aboard {
+                    if game.village_clue().is_some_and(|(_,line)|line==story::JACKET_LINE)
+                        && ui.recording_time<=0. && game.school_caption<=0. && !game.recording_started {
+                        audio.inspect_jacket();
+                    }
+                    game.explore();
+                }
                 if pressed(20) { game.toggle_door(); }
                 if pressed(21) && game.aboard {
                     audio.horn(game.tunnel_near(game.train,0.).is_some());
@@ -350,12 +360,13 @@ fn main() {
             }
             ui.recording_time = (ui.recording_time - dt).max(0.0);
             let intro_active = focused && ui.page == Page::Intro;
-            if intro_active && !narrating {
-                audio.start_intro(ui.intro_elapsed);
-            } else if (narrating && !intro_active) || ui.page == Page::Title {
-                audio.stop_recording();
+            let voice=if intro_active {ui::intro_voice(ui.intro_elapsed)}else{None};
+            if voice.map(|v|v.0)!=narrating {
+                if let Some((lida,elapsed))=voice {audio.start_intro(lida,elapsed);}
+                else {audio.stop_recording();}
             }
-            narrating = intro_active;
+            if ui.page==Page::Title {audio.stop_recording();}
+            narrating=voice.map(|v|v.0);
             if let Some(line) = game.driver_line.take() { audio.play_driver(line); }
             let playing = ui.page==Page::Playing;
             let radio=if !playing { 3 } else if game.battery>0. && game.aboard { game.channel } else { 0 };

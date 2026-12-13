@@ -319,6 +319,7 @@ impl Game {
         let mut payload = body.strip_prefix(header).ok_or_else(invalid)?;
         if u32::read(&mut footer)? != checksum(body) { return Err(invalid()); }
         let mut game = Self::with_seed(0);
+        game.signal_site=0;
         save_fields!(decode, game, &mut payload);
         game.dense_forks_through = if dense || legacy {
             // Keep the part of the old route the run has already reached or selected.
@@ -373,6 +374,17 @@ impl Game {
             return Err(invalid());
         }
         if legacy && !game.aboard { game.realign_legacy_position(); }
+        // Keep existing trips on their original track when they already entered a junction.
+        if game.signal_stage < 2 {
+            let at=game.origin+game.train.ceil() as i64;
+            if at<225 && game.signal_stage==0 {game.signal_site=404;}
+            else if game.signal_site==0 || at>game.signal_site+18 ||
+                (at>=game.signal_site-179 && game.signal_site!=404 && game.signal_stage==1
+                && game.route_choices.get(&((game.signal_site-404)/760))!=Some(&Route::Story)) {
+                game.signal_site=404+((at-224+2279)/2280)*2280;
+                game.signal_stage=0;
+            }
+        }
         Ok(game)
     }
 }
@@ -382,6 +394,23 @@ impl Game {
 mod tests {
     use super::*;
     use crate::route::{Fork, Furniture};
+
+    #[test]
+    fn story_route_survives_reload_and_legacy_saves(){
+        let mut g=Game::with_seed(7);
+        g.signal_site=2684;g.train=80.;g.fuel=17.;
+        let early=Game::decode(&g.encode()).unwrap();
+        assert_eq!((early.signal_site,early.fuel),(404,17.));
+        g.train=2400.;
+        let mut later=Game::decode(&g.encode()).unwrap();
+        later.update(0.01,0.,0.);
+        later.train=2530.;
+        let reloaded=Game::decode(&later.encode()).unwrap();
+        assert_eq!(reloaded.signal_site,2684);
+        assert_eq!(reloaded.chosen_route(reloaded.fork_at(2530.)),Route::Story);
+        g.train=3100.;g.signal_stage=3;
+        assert_eq!(Game::decode(&g.encode()).unwrap().signal_site,2684);
+    }
 
     #[test]
     fn rare_radio_respects_story_and_save() {

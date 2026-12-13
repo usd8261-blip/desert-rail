@@ -9,7 +9,7 @@ use crate::{
 const PAPER: Color = [244, 229, 198];
 const MUTE: Color = [166, 178, 175];
 const PANEL: Color = [23, 33, 37];
-pub const INTRO_LENGTH: f32 = 9.0;
+include!("prologue.rs");
 const WELL: Color = [31, 45, 50];
 const LINE: Color = [61, 76, 80];
 const GOLD: Color = [244, 183, 91];
@@ -381,16 +381,7 @@ fn draw_card(dc: Handle, ui: &Ui, game: &Game, button: &Button, (wood, metal): (
 
 pub fn draw(dc: Handle, w: i32, h: i32, game: &Game, ui: &Ui) {
     if ui.page == Page::Intro {
-        let bar = (h / 7).clamp(54, 91);
-        rect(dc, 0, 0, w, bar / 2, [17, 18, 19]);
-        rect(dc, 0, h - bar, w, bar, [17, 18, 19]);
-        let line = if ui.intro_elapsed < 3.17 { "Раньше в эфире с утра до ночи ругались." }
-            else if ui.intro_elapsed < 5.18 { "Три дня тишины." }
-            else if ui.intro_elapsed < crate::audio::INTRO_SECONDS { "Хоть бы кто выругался." }
-            else { "W — тяга   ·   S — тормоз   ·   E — выйти из кабины" };
-        center_label(dc, BoxRect { x: 8, y: h - bar, w: w - 16, h: bar }, 8, if w >= 700 { 20 } else { 14 }, PAPER, line);
-        center_label(dc, BoxRect { x: 0, y: h - bar, w, h: bar }, 33, 13, MUTE, "Enter или Esc — начать рейс");
-        rect(dc, 0, h - 3, (w as f32 * (ui.intro_elapsed / INTRO_LENGTH).clamp(0.0, 1.0)) as i32, 3, GOLD);
+        draw_prologue(dc,w,h,ui.intro_elapsed);
         return;
     }
     let area = panel(ui.page, w, h);
@@ -556,6 +547,7 @@ mod tests {
         let mut ui = Ui::new(&slot);
         click(&mut ui, &mut game, &slot, Choice::Continue);
         assert_eq!(game.distance(), 70);
+        assert!(ui.page == Page::Playing);
 
         ui.escape(&game);
         click(&mut ui, &mut game, &slot, Choice::ToTitle);

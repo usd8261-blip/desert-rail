@@ -544,12 +544,14 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
         let nearby = (z - at).abs() < 67.0;
         if let Some(fork) = fork {
             let path = |route| (fork.track_x(start, route), fork.track_x(end, route));
-            let (left_a, left_b) = path(if fork.story { Route::Depot } else { Route::Water });
-            let (right_a, right_b) = path(if fork.story { Route::Story } else { Route::Depot });
-            draw_track(scene, left_a, left_b, start, nearby, 0.0);
-            if fork.story && left_a.abs().max(left_b.abs()) > 0.22 {
-                draw_track(scene, 0.0, 0.0, start, nearby, 0.005);
+            if fork.story {
+                let (a,b)=path(Route::Story);
+                draw_track(scene,a,b,start,nearby,0.);
+                continue;
             }
+            let (left_a,left_b)=path(Route::Water);
+            let (right_a,right_b)=path(Route::Depot);
+            draw_track(scene, left_a, left_b, start, nearby, 0.0);
             if (right_a - left_a).max(right_b - left_b) > 0.22 {
                 draw_track(scene, right_a, right_b, start, nearby, 0.011);
             }
@@ -558,6 +560,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
         }
     }
     for fork in forks {
+        if fork.story {continue;}
         scene.block([-3.0,0.0,fork.start-7.0], [0.20,1.88,0.20], [83,69,55]);
         scene.block([-3.0,1.27,fork.start-7.0], [1.32,0.55,0.14], [136,97,57]);
         let indicator = match game.chosen_route(fork) {
@@ -1810,13 +1813,15 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         }
         label(dc, meter_x + 13, y, 15, WHITE, &line);
     }
-    if w >= 570 && game.aboard && let Some((fork, distance)) = game.approach() {
-        rect(dc, meter_x, next_panel_y, 258, if fork.story { 104 } else { 83 }, INK);
+    if w>=570 && game.aboard && let Some(d)=game.village_distance(){
+        rect(dc,meter_x,next_panel_y,258,58,INK);
+        label(dc,meter_x+13,next_panel_y+6,16,GOLD,&format!("Северная · {d:.0} м"));
+        label(dc,meter_x+13,next_panel_y+30,14,WHITE,"Автоматическая остановка");
+    } else if w >= 570 && game.aboard && let Some((fork, distance)) = game.approach() {
+        rect(dc, meter_x, next_panel_y, 258, 83, INK);
         label(dc, meter_x + 13, next_panel_y + 6, 16, GOLD, &format!("Развилка через {:.0} м", distance));
         let chosen = game.chosen_route(fork);
-        let options: &[(Route, &str)] = if fork.story {
-            &[(Route::Depot, "A  Склад"), (Route::Straight, "W  Прямой путь"), (Route::Story, "D  Северная")]
-        } else { &[(Route::Water, "A  Вода · быстрый путь"), (Route::Depot, "D  Склад · медленная ветка")] };
+        let options: &[(Route, &str)] = &[(Route::Water, "A  Вода · быстрый путь"), (Route::Depot, "D  Склад · медленная ветка")];
         for (row, &(route, text)) in options.iter().enumerate() {
             label(dc, meter_x + 13, next_panel_y + 29 + row as i32 * 23, 15, if chosen == route { GOLD } else { WHITE }, text);
         }
@@ -1891,9 +1896,19 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         label(dc, 28, h - 76, if w >= 700 { 17 } else { 13 }, WHITE, text);
         return;
     }
+    if game.notice_time>0. && crate::story::CLUES.iter().any(|c|c.2==game.notice){
+        let size=if w>=740 {17}else{14};
+        let split=game.notice.match_indices(' ').min_by_key(|(i,_)|i.abs_diff(game.notice.len()/2)).map_or(0,|(i,_)|i);
+        let lines=if label_width(dc,size,&game.notice)>w-65 { [&game.notice[..split],game.notice[split..].trim()] }else{ [game.notice.as_str(),""] };
+        let y=h-158;
+        rect(dc,16,y,w-32,78,INK);
+        label(dc,28,y+6,13,GOLD,if game.notice==crate::story::BOARD {"СЕВЕРНАЯ  ·  НА ДОСКЕ"}else{"КОЛЯ  ·  СЕВЕРНАЯ"});
+        for (i,line) in lines.into_iter().enumerate(){label(dc,28,y+26+21*i as i32,size,WHITE,line);}
+        return;
+    }
     let hint = if game.signal_stage == 2 && game.signal_village().is_some_and(|(_, z)| {
         (if game.aboard { game.train } else { game.z } - z).abs() < 45.0
-    }) && game.action().is_none() { "Последний сигнал · Найди диктофон на площади" }
+    }) && game.action().is_none() { "Северная · Найди диктофон на площади   ·   Q  Осмотр" }
         else if game.resting { "Отдых до рассвета  ·  X — встать" }
         else if game.notice_time > 0.0 { game.notice.as_str() }
         else if game.can_bunk() && game.is_night() { "X — отдохнуть до рассвета" }

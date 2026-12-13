@@ -104,11 +104,20 @@ impl Audio {
 
     pub fn play(&mut self, sound: Sound) { self.voices[sound as usize] = Some(0); }
 
-    pub fn start_intro(&mut self, elapsed: f32) {
+    pub fn start_intro(&mut self, lida:bool, elapsed: f32) {
+        let clip=if lida {LIDA}else{INTRO};
         self.secret_cursor=None;
         let cursor = (elapsed * RATE as f32) as usize * 2;
-        self.recording_cursor = (cursor < INTRO.len()).then_some((INTRO, cursor));
+        self.recording_cursor = (cursor < clip.len()).then_some((clip, cursor));
         self.driver_voice = None;
+    }
+
+    pub fn inspect_jacket(&mut self) {
+        const JACKET:&[u8]=include_bytes!("../assets/kolya-jacket.pcm");
+        const _:()=assert!(JACKET.len()%2==0 && JACKET.len()>10*RATE as usize);
+        if self.recording_cursor.is_none() && self.driver_voice.is_none() {
+            self.recording_cursor=Some((JACKET,0));
+        }
     }
 
     pub fn start_school(&mut self) {
