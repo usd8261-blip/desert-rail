@@ -139,7 +139,7 @@ struct Program {
 }
 
 impl Program {
-    fn new(device: &vk::Device, format: vk::TextureFormat) -> Self {
+    fn new(device: &vk::Device, queue:&vk::Queue, format: vk::TextureFormat) -> Self {
         let frame_layout = device.create_bind_group_layout(&vk::BindGroupLayoutDescriptor {
             label: Some("World frame layout"),
             entries: &[vk::BindGroupLayoutEntry {
@@ -176,6 +176,15 @@ impl Program {
                     binding: 1, visibility: vk::ShaderStages::FRAGMENT,
                     ty: vk::BindingType::Sampler(vk::SamplerBindingType::Comparison), count: None,
                 },
+                vk::BindGroupLayoutEntry {
+                    binding:2,visibility:vk::ShaderStages::FRAGMENT,
+                    ty:vk::BindingType::Texture{sample_type:vk::TextureSampleType::Float{filterable:true},
+                        view_dimension:vk::TextureViewDimension::D2,multisampled:false},count:None,
+                },
+                vk::BindGroupLayoutEntry {
+                    binding:3,visibility:vk::ShaderStages::FRAGMENT,
+                    ty:vk::BindingType::Sampler(vk::SamplerBindingType::Filtering),count:None,
+                },
             ],
         });
         let shadow_view = texture(device, "Sun shadow depth", extent(SHADOW_SIZE, SHADOW_SIZE), DEPTH_FORMAT,
@@ -185,11 +194,19 @@ impl Program {
             label: Some("Filtered sun shadows"), compare: Some(vk::CompareFunction::LessEqual),
             mag_filter: vk::FilterMode::Linear, min_filter: vk::FilterMode::Linear, ..Default::default()
         });
+        let photo=texture(device,"Family portrait",extent(384,256),vk::TextureFormat::Rgba8Unorm,
+            vk::TextureUsages::TEXTURE_BINDING|vk::TextureUsages::COPY_DST);
+        queue.write_texture(photo.as_image_copy(),include_bytes!("../assets/family.rgba"),
+            vk::ImageDataLayout{offset:0,bytes_per_row:Some(384*4),rows_per_image:None},extent(384,256));
+        let portrait=photo.create_view(&Default::default());
+        let linear=device.create_sampler(&vk::SamplerDescriptor{mag_filter:vk::FilterMode::Linear,min_filter:vk::FilterMode::Linear,..Default::default()});
         let shadow_group = device.create_bind_group(&vk::BindGroupDescriptor {
             label: Some("Sun shadow map"), layout: &shadow_layout,
             entries: &[
                 vk::BindGroupEntry { binding: 0, resource: vk::BindingResource::TextureView(&shadow_view) },
                 vk::BindGroupEntry { binding: 1, resource: vk::BindingResource::Sampler(&shadow_sampler) },
+                vk::BindGroupEntry{binding:2,resource:vk::BindingResource::TextureView(&portrait)},
+                vk::BindGroupEntry{binding:3,resource:vk::BindingResource::Sampler(&linear)},
             ],
         });
 
@@ -325,10 +342,10 @@ impl Frame {
             train: [game.train_x(), game.train, game.track_yaw(game.train), 0.0],
             spotlight, station_light, tunnel, lake, houses, ridges,
             journey: [game.origin().rem_euclid(2280) as f32,game.bridge(z),game.lit() as u8 as f32,game.motion_time],
-            sky_weather: [game.rain(),game.day_clock.min(160.-game.day_clock),game.sheltered() as u8 as f32,game.cab as u8 as f32],
-            weather: [game.storm(), game.storm_clock, 0.0, 0.0],
+            sky_weather: [game.rain(),game.day_clock.min(160.-game.day_clock),game.sheltered() as u8 as f32,(if game.blood(){2.}else{0.})+(game.cab && game.aboard) as u8 as f32],
+            weather: [game.storm(), game.storm_clock, game.grit, (game.biome(z)==4) as u8 as f32],
             light_cycle: [game.darkness(), game.shot_flash * 11.1, (!game.aboard) as u8 as f32, game.day_clock],
-            texture_origin: [game.origin().rem_euclid(65_536) as f32, 0.0, 0.0, 0.0],
+            texture_origin: [game.origin().rem_euclid(65_536) as f32, (1440+4560*(game.origin()+z.floor() as i64-1440+2280).div_euclid(4560)-game.origin()) as f32, game.powered.contains(&game.site(z).0) as u8 as f32, 0.0],
             graphics: [u8::from(settings.effects) as f32, u8::from(settings.shadows) as f32,
                 settings.draw_distance(), 0.0],
         }
@@ -385,7 +402,7 @@ impl Renderer {
             .ok_or("Поверхность Vulkan не поддерживает 8-битный цвет.")?;
         device.push_error_scope(vk::ErrorFilter::Validation);
         surface.configure(&device, &config);
-        let program = Program::new(&device, config.format);
+        let program = Program::new(&device,&queue, config.format);
         if let Some(error) = device.pop_error_scope().await {
             return Err(format!("Не удалось настроить шейдеры Vulkan:\n{error}"));
         }

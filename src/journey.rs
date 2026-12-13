@@ -50,15 +50,24 @@ impl Game {
         let charge=if self.generator {self.speed*0.115} else {0.};
         self.battery=(self.battery+(charge-drain)*dt).clamp(0.,100.);
         if !self.is_night() || self.lit() {
-            for p in self.crops.values_mut(){*p=(*p+dt).min(60.);}
+            for (&i,p) in &mut self.crops {if (i as usize)<self.wagons.len(){*p=(*p+dt).min(60.);}}
         }
+        self.secret_wait=(self.secret_wait-dt).max(0.);
         if self.channel==2 && self.battery>0. && self.aboard {
             self.broadcast+=dt;
             if self.broadcast>14. && self.radio_time<=0. {
+                self.radio_roll=self.radio_roll.wrapping_add(1);
+                let roll=mix_seed(self.loot_seed.wrapping_add(self.radio_roll)^0x1077);
+                if self.secret_wait==0. && roll%50==0 {
+                    self.receive(SECRET_FM);
+                    self.radio_time=crate::audio::SECRET_SECONDS;
+                    self.secret_wait=300.;
+                } else {
                 let i=((self.motion_time/14.) as usize)%4;
                 self.receive(["Вить, приём. Ты ключ от склада куда дел?","У кого там микрофон зажат? Всю линию заняли.",
                     "По мосту кто-то идёт. Фонариком машет.","…я ему два раза гудел. Он даже не обернулся."][i]);
-                self.broadcast=0.;
+                }
+                self.broadcast=if self.radio==SECRET_FM {-crate::audio::SECRET_SECONDS}else{0.};
             }
         }
         let fade=dt*(1.+self.storm()*5.);

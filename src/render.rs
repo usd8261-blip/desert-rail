@@ -195,7 +195,7 @@ impl Scene {
             self.vertices.extend(triangle.map(|position| {
                 let mut vertex = DrawVertex::new(position, normal, color);
                 if self.emissive { vertex.color[3] = 2.0; }
-                else if self.track_transform.is_some() { vertex.color[3] = -3.0; }
+                else if self.track_transform.is_some_and(|t| t.4==TRAIN_WIDTH_SCALE) { vertex.color[3] = -3.0; }
                 vertex
             }));
         }
@@ -376,6 +376,7 @@ fn draw_tunnel(scene: &mut Scene, tunnel: Tunnel, blocked: bool) {
     }
 }
 
+include!("landmarks.rs");
 fn draw_lake(scene: &mut Scene, lake: Lake) {
     let shore = |step: i32, radius: f32, y| {
         let angle = step as f32 * std::f32::consts::TAU / 48.0;
@@ -495,7 +496,7 @@ fn landscape(scene: &mut Scene, game: &Game, distance: f32) {
         for i in cx-width..cx+width {
             let c = next.vertex(i+1);
             let d = row.vertex(i+1);
-            if a[1]+b[1]+c[1]+d[1]>0. {
+            if a[1]+b[1]+c[1]+d[1]!=0. {
                 let start = scene.vertices.len();
                 let tone = mix([205,151,96],[161,89,61],row.rock);
                 scene.face(&[a,b,d],tone);
@@ -754,6 +755,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
             let pane_start=scene.panes.len();
             let start=scene.vertices.len();
             draw_wagon(scene,wagon,if wagon==Wagon::Spotlight {game.spotlight().is_some()} else {game.lit()},game.trim);
+            car_details(scene,game,wagon,index);
             if wagon==Wagon::Greenhouse { garden_model(scene,game.crops.get(&index).copied()); }
             if game.lit() {
                 scene.emissive=true;
@@ -776,10 +778,13 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
     }
     scene.on_track(game.train_x(), game.train, game.track_yaw(game.train), TRAIN_WIDTH_SCALE, |scene|draw_locomotive(scene,game));
     journey_scenery(scene,game);
+    wayside(scene,game);
+    landmarks(scene,game);
     if !game.aboard && !game.dead() && game.furniture_edit.is_none() { draw_weapon(scene, game); }
 }
 
 include!("journey_render.rs");
+include!("rail_details.rs");
 fn draw_gangway(scene:&mut Scene,length:f32,first:bool) {
     use crate::game::WALK_HALF as w;
     let iron=[57,66,65];
@@ -820,6 +825,7 @@ fn draw_locomotive(scene: &mut Scene, game:&Game) {
     let z = 0.0;
     let teal = livery(game.paint,[27,86,82]);
     cab_panel(scene,game);
+    windscreen(scene,game);
     let brass = [193,134,64];
     let iron = [44,48,50];
     scene.cylinder([0.,2.1,3.98],0.44,0.08,2,iron);
@@ -847,12 +853,21 @@ fn draw_locomotive(scene: &mut Scene, game:&Game) {
         scene.block([0.,4.28,dz],[1.41,0.06,0.10],brass);
     }
     for x in [-1.2, 1.2] {
+        let angle=game.wheel_distance/0.45+if x>0. {0.}else{std::f32::consts::FRAC_PI_2};
+        let (sy,cz)=angle.sin_cos();
+        let pin=|axle:f32| [x*1.26,0.49+sy*0.245,axle+cz*0.245];
+        let mut gear=Model::new(scene,[0.;3],0.,0.);
+        gear.limb(pin(-2.8),pin(2.9),[0.052,0.068],[0.052,0.068],[171,146,101]);
+        let slide=1.7+cz*0.245+(3.24-(sy*0.245).powi(2)).sqrt();
+        gear.limb([x*1.32,pin(1.7)[1],pin(1.7)[2]],[x*1.32,0.49,slide],[0.056;2],[0.045;2],[130,138,130]);
+        scene.block([x*1.32,0.405,slide],[0.12,0.17,0.22],iron);
         for dz in [-2.8, -1.6, 1.7, 2.9] {
+            scene.cylinder(pin(dz),0.087,0.21,0,brass);
             scene.cylinder([x,0.49,z+dz], 0.45, 0.42, 0, [48,49,47]);
             scene.cylinder([x*1.14,0.49,z+dz], 0.38, 0.06, 0, [94,66,51]);
             scene.cylinder([x*1.19,0.49,z+dz], 0.16, 0.09, 0, [143,109,66]);
             for spoke in 0..6 {
-                let (s,c) = (spoke as f32 * std::f32::consts::TAU / 6.0).sin_cos();
+                let (s,c) = (angle+spoke as f32 * std::f32::consts::TAU / 6.0).sin_cos();
                 let mut wheel = Model::new(scene, [x*1.19,0.49,z+dz], 0.0, 0.0);
                 wheel.limb([0.0,s*0.115,c*0.115], [0.0,s*0.33,c*0.33],
                     [0.025,0.031], [0.024,0.027], [144,99,66]);
@@ -889,8 +904,8 @@ fn draw_locomotive(scene: &mut Scene, game:&Game) {
     scene.block([0.0,0.35,z+4.66], [2.50,0.062,0.073], [103,82,61]);
     for side in [-1.0, 1.0] {
         scene.block([side*1.14,1.15,z+0.67], [0.15,0.11,5.75], [126,93,60]);
-        scene.block([side*1.36,0.47,z+2.18], [0.14,0.14,2.38], [137,108,76]);
-        scene.block([side*1.36,0.47,z-2.24], [0.14,0.13,1.36], [137,108,76]);
+
+
         scene.cylinder([side*0.99,1.56,z+1.55], 0.11, 3.9, 2, [101,113,107]);
     }
     scene.block([0.0,DECK,z-0.72], [2.67,1.43,0.18], teal);
@@ -1648,6 +1663,11 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         return;
     }
 
+    if let Some(i)=game.yard { yard_panel(dc,w,h,game,i); return; }
+    if let Some(i)=game.door_near(){
+        rect(dc,16,218,191,26,INK);
+        label(dc,23,222,14,GOLD,if game.closed.contains_key(&i) {"F  Открыть дверь"} else {"F  Закрыть дверь"});
+    }
     let panel_edge = [74, 94, 90];
     let dim = [175, 193, 184];
     let vitals_width = 192.min((w - 24).max(1));
@@ -1742,7 +1762,7 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         label(dc,26,223,14,GOLD,&format!("АКБ {:.0}% · {}",game.battery,if game.generator {"Ген. вкл"}else{"Ген. выкл"}));
         label(dc,26,246,13,WHITE,"C Кабина   G Генератор");
         label(dc,26,268,13,WHITE,if game.lit() {"L Свет вкл   M Канал"}else{"L Свет выкл   M Канал"});
-        label(dc,26,290,13,WHITE,"P Цвет   O Вагоны");
+        label(dc,26,290,13,WHITE,"P / O  Цвет    B  Состав");
         if game.cab {
             rect(dc,16,321,206,51,INK);
             label(dc,26,325,14,GOLD,&format!("Котёл {:.1} бар",game.pressure));
@@ -1750,9 +1770,13 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         }
     }
     let region=game.biome(if game.aboard {game.train}else{game.z});
-    let climate=if game.rain()>0.1 {"Гроза"} else if game.day_clock<10. || game.day_clock>154. {"Туман"} else {"Ясно"};
+    let climate=if region==4 {"Снег"} else if game.rain()>0.1 {"Гроза"} else if game.day_clock<10. || game.day_clock>154. {"Туман"} else {"Ясно"};
     rect(dc,dash_x,dash_y-25,238,24,INK);
     label(dc,dash_x+12,dash_y-22,14,dim,&format!("{} · {}",["Пустыня","Лес","Каньон","Болота","Снежные горы"][region],if game.storm()>0. {"Буря"} else {climate}));
+    if game.aboard {rect(dc,16,376,235,24,INK);label(dc,26,379,14,GOLD,if game.reverse{"V  ЗАДНИЙ ХОД   W  Тяга"}else{"H  Гудок    V  Реверс"});}
+    let hint=game.marker();
+    if !hint.is_empty(){rect(dc,w/2-145,14,290,27,INK);label(dc,w/2-135,18,16,GOLD,&hint);}
+    if game.blood(){rect(dc,w/2-90,44,180,25,INK);label(dc,w/2-78,47,16,[255,87,63],"Кровавая луна");}
     let controls = if game.aboard { [("W", "Тяга"), ("S", "Тормоз"), ("E", "Выйти"), ("T", "Радио")] }
         else if game.mounted.is_some() { [("WASD", "Верхом"), ("E", "Спешиться"), ("ЛКМ", "Огонь"), ("Esc", "Меню")] }
         else { [("WASD", "Ходьба"), ("Пробел", "Прыжок"), ("E", "Действие"), ("ЛКМ", "Огонь")] };

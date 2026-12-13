@@ -146,7 +146,14 @@ fn woodland(scene:&mut Scene,x:f32,y:f32,z:f32,h:f32,zone:usize) {
             tree.limb([0.,height*0.47,0.],[s*1.35,height*0.72,0.],[0.137;2],[0.064;2],[78,60,43]);
             tree.limb([s,height*0.66,0.],[s,height*0.86,0.],[1.68;2],[0.65;2],[69,89,52]);
         }
-        if y==0. {scene.flat(x,0.018,z,4.2,3.98,[48,75,68]);}
+        if y==0. {
+            let edge=|j:i32|{
+                let a=j as f32*std::f32::consts::TAU/32.;
+                let r=1.6+0.27*(3.*a+z).sin()+0.19*(7.*a+x).cos();
+                [x+a.cos()*r,0.014,z+a.sin()*r*0.76]
+            };
+            for j in 0..32{scene.face(&[[x,0.014,z],edge(j),edge(j+1)],[47,73,62]);}
+        }
     } else {
         for i in 0..3 {
             let b=height*(0.21+i as f32*0.19);

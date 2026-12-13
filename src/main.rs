@@ -171,7 +171,7 @@ fn main() {
         let mut audio = audio::Audio::new();
         let mut last = Instant::now();
         let mut narrating = false;
-        let mut previous_keys = [false; 19];
+        let mut previous_keys = [false; 28];
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
         let mut tunnel_signal = 0.0_f32;
@@ -189,7 +189,7 @@ fn main() {
             let focused = GetForegroundWindow() == window;
             let key = |k| focused && GetAsyncKeyState(k) < 0;
             let direction = |positive, negative| i32::from(key(positive)) as f32 - i32::from(key(negative)) as f32;
-            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87), key(82), key(67), key(76), key(71), key(80), key(79), key(77)];
+            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87), key(82), key(67), key(76), key(71), key(80), key(79), key(77), key(66), key(70), key(72), key(38), key(40), key(37), key(39),key(86),key(81)];
             let pressed = |index: usize| keys[index] && !previous_keys[index];
             let cutscene = ui.village_scene.is_some();
             if let Some(time) = ui.village_scene.as_mut() {
@@ -200,7 +200,16 @@ fn main() {
                     suppress_fire = true;
                 }
             }
-            let was_playing = ui.page == Page::Playing && !cutscene;
+            let managing=game.yard.is_some();
+            if focused && ui.page==Page::Playing && !cutscene && game.furniture_edit.is_none() {
+                if managing {
+                    for k in [0,19,10,22,23,24,25] {
+                        if pressed(k) {game.yard_key(k);break;}
+                    }
+                    if game.yard.is_none() {ui.save(&game,&slot,false);}
+                } else if pressed(19) { game.yard_key(19); }
+            }
+            let was_playing = ui.page == Page::Playing && !cutscene && !managing && game.yard.is_none();
             if focused && ui.page == Page::Intro {
                 ui.intro_elapsed += dt;
                 if ui.intro_elapsed >= ui::INTRO_LENGTH || pressed(10) || pressed(0) {
@@ -229,7 +238,7 @@ fn main() {
                 }
             }
 
-            mouse.update(window, &rect, focused && ui.page == Page::Playing && !cutscene, &mut game);
+            mouse.update(window, &rect, focused && ui.page == Page::Playing && !cutscene && game.yard.is_none(), &mut game);
             if focused && editing && game.furniture_edit.is_some() {
                 game.notice_time -= dt;
                 let aiming = game.aim_furniture(pressed(12));
@@ -265,6 +274,12 @@ fn main() {
                 if pressed(7) { game.select_route(route::Route::Depot); }
                 if pressed(11) { game.select_route(route::Route::Straight); }
                 if pressed(9) { game.listen(); }
+                if pressed(26) && game.aboard {if game.speed==0. {game.reverse=!game.reverse;if !game.cab {game.yaw=game.track_yaw(game.train)+if game.reverse{std::f32::consts::PI}else{0.};}}else{game.message("Сначала останови поезд");}}
+                if pressed(27) && !game.aboard {game.explore();}
+                if pressed(20) { game.toggle_door(); }
+                if pressed(21) && game.aboard {
+                    audio.horn(game.tunnel_near(game.train,0.).is_some());
+                }
                 for i in 13..19 { if pressed(i) { game.controls(i); } }
                 let forward = direction(87, 83);
                 let strafe = direction(68, 65);
@@ -285,7 +300,10 @@ fn main() {
                 }
                 if previous_stage == 0 && game.signal_stage >= 1 && game.radio == story::SIGNAL {
                     audio.start_signal();
-                } else if game.radio_time > previous_radio_time { audio.play(audio::Sound::Radio); }
+                } else if game.radio_time > previous_radio_time {
+                    if game.radio==game::SECRET_FM {audio.start_secret();}
+                    audio.play(audio::Sound::Radio);
+                }
                 if let Some(interval) = game.tunnel_warning_interval() {
                     tunnel_signal = (tunnel_signal - dt).min(interval);
                     if tunnel_signal <= 0.0 {
@@ -341,7 +359,10 @@ fn main() {
             if let Some(line) = game.driver_line.take() { audio.play_driver(line); }
             let playing = ui.page==Page::Playing;
             let radio=if !playing { 3 } else if game.battery>0. && game.aboard { game.channel } else { 0 };
-            audio.pump(ui.settings,radio,if playing {game.rain()} else {0.},game.storm_clock);
+            let running=playing && focused && game.yard.is_none();
+            audio.rail_state(if running {game.speed} else {0.},if running {0.12+game.storm()} else {0.},
+                (game.track_yaw(game.train+6.)-game.track_yaw(game.train-6.)).abs());
+            audio.pump(ui.settings,radio,if running && game.biome(if game.aboard {game.train}else{game.z})!=4 {game.rain()} else {0.},game.storm_clock);
 
             if rect.right > 0 && rect.bottom > 0
                 && let Err(error) = renderer.draw(rect.right as u32, rect.bottom as u32, &game, &ui)

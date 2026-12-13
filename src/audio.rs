@@ -81,6 +81,7 @@ pub struct Audio {
     driver_voice: Option<(usize, usize)>,
     driver_cooldowns: [u32; 3],
     noise: u32,
+    rail: [f32;3], phase:f32, wind:f32, whistle:f32, echo:bool, secret_cursor:Option<usize>,
 }
 
 impl Audio {
@@ -98,12 +99,13 @@ impl Audio {
         });
         Self { output, buffers: std::array::from_fn(|_| Buffer::new()), sample: 0,
             voices: [None; 3], recording_cursor: None, driver_clips,
-            driver_voice: None, driver_cooldowns: [0; 3], noise: 0x243f6a88 }
+            driver_voice: None, driver_cooldowns: [0; 3], noise: 0x243f6a88, rail:[0.;3],phase:0.,wind:0.,whistle:3.,echo:false,secret_cursor:None }
     }
 
     pub fn play(&mut self, sound: Sound) { self.voices[sound as usize] = Some(0); }
 
     pub fn start_intro(&mut self, elapsed: f32) {
+        self.secret_cursor=None;
         let cursor = (elapsed * RATE as f32) as usize * 2;
         self.recording_cursor = (cursor < INTRO.len()).then_some((INTRO, cursor));
         self.driver_voice = None;
@@ -115,6 +117,7 @@ impl Audio {
     }
 
     pub fn start_signal(&mut self) {
+        self.secret_cursor=None;
         self.recording_cursor = Some((LIDA,0));
         self.driver_voice = None;
     }
@@ -135,9 +138,18 @@ impl Audio {
 
     pub fn stop_recording(&mut self) { self.recording_cursor = None; }
 
+    pub fn horn(&mut self,echo:bool) {self.whistle=0.;self.echo=echo;}
+    pub fn rail_state(&mut self,speed:f32,wind:f32,bend:f32) {
+        self.rail=[speed,wind,(bend*9.).min(1.)];
+    }
+
+    pub fn start_secret(&mut self) { self.secret_cursor=Some(0); }
+
     pub fn pump(&mut self, settings: Settings, radio:u8, rain:f32, clock:f32) {
         if self.output.is_null() { return; }
         let size = std::mem::size_of::<Header>() as u32;
+        if radio!=2 && radio!=3 { self.secret_cursor=None; }
+        let [speed,wind,bend]=self.rail;
         for buffer in &mut self.buffers {
             let header = &raw mut buffer.header;
             if !buffer.prepared {
@@ -149,6 +161,14 @@ impl Audio {
             }
             for value in &mut buffer.pcm {
                 let mut sample = if settings.music != 0 { music(match radio {2=>self.sample/2,1=>(self.sample*2)%(RATE*24),_=>self.sample}) * f32::from(settings.music) / 5.0 } else { 0.0 };
+                if radio==2 && let Some(i)=self.secret_cursor {
+                    let clip=i16::from_le_bytes([SECRET[i],SECRET[i+1]]) as f32/32768.;
+                    let t=i as f32/(2.*RATE as f32);
+                    let fade=(t*4.).min(1.)*((SECRET_SECONDS-t)*3.).clamp(0.,1.);
+                    let gain=if self.driver_voice.is_some(){0.18}else{1.};
+                    sample=sample*(1.-0.88*fade)+clip*gain*settings.sound as f32/5.;
+                    self.secret_cursor=(i+2<SECRET.len()).then_some(i+2);
+                }
                 for cooldown in &mut self.driver_cooldowns {
                     *cooldown = cooldown.saturating_sub(1);
                 }
@@ -171,6 +191,20 @@ impl Audio {
                 self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
                 let noise = (self.noise >> 16) as f32 / 32768.0 - 1.0;
                 let t=self.sample as f32/RATE as f32;
+                self.phase=(self.phase+speed/RATE as f32)%12.;
+                self.wind+=0.041*(noise-self.wind);
+                let roll=speed/24.;
+                let mut rail=self.wind*(0.16*wind+0.16*roll);
+                if speed>0. {
+                    let hit=self.phase.min((self.phase+10.2)%12.)/speed;
+                    rail+=roll.sqrt()*((-hit*43.).exp()*(0.19*(hit*620.).sin()+noise*0.082)
+                        +bend*0.029*(t*TAU*932.+(t*TAU*5.).sin()*4.).sin());
+                }
+                if self.whistle<2.8 {
+                    rail+=horn_sample(self.whistle,self.echo);
+                    self.whistle+=1./RATE as f32;
+                }
+                sample+=rail*f32::from(settings.sound)/5.;
                 let static_gain=if radio==2 {0.023+0.07*(t*2.7).sin().max(0.).powi(16)} else if radio==1 {0.004} else {0.};
                 let age=(clock-31.6).rem_euclid(12.);
                 let thunder=if clock>31.6 && clock<47. {(-age*1.72).exp()} else {0.};
@@ -206,6 +240,20 @@ impl Drop for Audio {
         }
     }
 }
+
+fn horn_sample(time:f32,echo:bool)->f32 {
+    let tone=|t:f32| {
+        if !(0.0..1.32).contains(&t){return 0.;}
+        let env=(t*14.).min(1.)*((1.32-t)*3.2).min(1.);
+        let phase=TAU*(t+0.002*(-24.*t).exp());
+        env*(0.16*(phase*196.).sin()+0.11*(phase*247.).sin()+0.069*(phase*294.).sin())
+    };
+    tone(time)+if echo {0.38*tone(time-0.36)+0.21*tone(time-0.76)+0.1*tone(time-1.21)} else {0.}
+}
+
+const SECRET: &[u8] = include_bytes!("../assets/secret-radio.pcm");
+const _: () = assert!(!SECRET.is_empty() && SECRET.len()%2==0);
+pub const SECRET_SECONDS:f32 = SECRET.len() as f32 / (2.*RATE as f32);
 
 fn music(sample: u32) -> f32 {
     let time = sample as f32 / RATE as f32;

@@ -6,6 +6,8 @@ layout(location = 0) out vec4 pixel;
 
 layout(set = 1, binding = 0) uniform texture2D shadow_map;
 layout(set = 1, binding = 1) uniform samplerShadow shadow_filter;
+layout(set=1,binding=2) uniform texture2D family_photo;
+layout(set=1,binding=3) uniform sampler photo_filter;
 const vec3 haze = vec3(0.89, 0.67, 0.46);
 const vec3 night_haze = vec3(0.095, 0.127, 0.183);
 
@@ -96,10 +98,31 @@ void main() {
     vec3 color;
     float night = light_cycle.x;
     bool backdrop=sky>0.5 && sky<1.5;
-    float rain=sky_weather.x;
+    float snow_rate=weather.w*(0.39+0.61*sky_weather.x);
+    float rain=sky_weather.x*(1.0-weather.w);
+    if (sky>7.9) {
+        vec2 p=vec2((pigment.x-0.5)*0.986*(pigment.z*2.0-1.0),pigment.y*1.14);
+        float span=weather.w>0.5 ? 1.0 : rain;
+        float angle=atan(p.x,max(p.y,0.001));
+        float sweep=-0.96+span*(0.96+0.96*sin(journey.w*5.2));
+        float clear=(1.0-smoothstep(0.08,0.52,abs(angle-sweep)))*smoothstep(0.14,0.19,length(p))
+            *(1.0-smoothstep(0.62,0.66,length(p)));
+        vec2 grid=p*vec2(33.0,28.0)+vec2(0.0,journey.w*1.4);
+        vec2 centre=0.22+vec2(hash(floor(grid)),hash(floor(grid)+7.0))*0.56;
+        float bead=1.0-smoothstep(0.04,0.17,length(fract(grid)-centre));
+        pixel=vec4(vec3(0.81,0.88,0.95),span*bead*(1.0-clear)*0.34);
+        return;
+    }
+    if (sky>6.9) {
+        vec3 print_color=textureLod(sampler2D(family_photo,photo_filter),pigment.xy,0.0).rgb;
+        pixel=vec4(display_color(print_color*(1.0-light_cycle.x*(0.75-0.48*journey.z))),1.0);
+        return;
+    }
     float mist=1.0-smoothstep(3.0,12.0,sky_weather.y);
     float flash_age=mod(weather.y-31.0,12.0);
     float lightning=rain*step(30.9,weather.y)*step(weather.y,45.0)*(exp(-flash_age*13.0)+0.4*exp(-abs(flash_age-0.28)*32.0));
+    vec2 pit=vec2(world.x,abs(world.z-texture_origin.y));
+    if(sky == -0.75 && ((pit.x>16. && pit.x<32. && pit.y<4.) || (pit.x>=32. && pit.x<48. && pit.y<8.))) discard;
     if (sky == -0.75 && abs(world.z-journey.y)<48.0 && abs(world.x)<86.0) { discard; }
     if (sky>5.9) {
         vec3 view=normalize(eye.xyz-world);
@@ -136,6 +159,7 @@ void main() {
         float lunar = max(dot(ray, moon), 0.0);
         night_sky += vec3(0.054, 0.085, 0.13) * pow(lunar, 25.0);
         night_sky += vec3(0.59, 0.69, 0.78) * smoothstep(0.99948, 0.99964, lunar);
+        if(sky_weather.w>1.5){night_sky=night_sky*vec3(1.7,0.36,0.21)+vec3(0.58,0.01,0.0)*pow(lunar,155.0);}
         float arc = atan(ray.x, ray.z);
         vec2 stars = vec2(arc, ray.y) * vec2(74.0, 112.0);
         float seed = hash(floor(stars));
@@ -161,16 +185,23 @@ void main() {
     } else if (sky > 2.5) {
         vec2 p = world.xz - lake.xy;
         float time = light_cycle.w;
-        vec2 q = p/lake.zw;
+        bool flood=world.x>15.0;
+        if(flood) p=vec2(world.x-45.0,mod(world.z+journey.x-1696.0+1140.0,2280.0)-1140.0);
+        vec2 q = p/(flood?vec2(25.,27.):lake.zw);
         float theta = atan(q.y,q.x+0.000001);
         float radius = length(q)/(1.0+0.035*sin(5.0*theta)+0.018*cos(9.0*theta));
         float depth = 3.9*max(0.0,1.0-radius*radius);
+        if(flood){
+            radius=length(q)/(1.0+0.056*sin(5.0*theta)+0.034*cos(9.0*theta)+0.018*sin(17.0*theta));
+            depth=0.62*smoothstep(0.0,0.25,1.0-radius);
+        }
         vec2 a=vec2(1.7,0.8), b=vec2(-1.3,2.7);
         vec2 slope = a*0.031*cos(dot(p,a)-time*2.3)+b*0.015*cos(dot(p,b)+time*2.9);
         float fine = graphics.x*(1.0-smoothstep(10.0,55.0,length(world-eye.xyz)));
         vec2 flow = p*vec2(2.4,4.7);
         slope += fine*0.11*(vec2(noise(flow+time*0.71),noise(flow.yx*1.7-time*0.83))-0.5);
         slope *= (0.75+0.48*weather.x)*smoothstep(0.0,0.75,depth);
+        if(flood) slope*=0.52;
         vec3 n=normalize(vec3(-slope.x,1.0,-slope.y));
         vec3 viewer=normalize(eye.xyz-world);
         vec3 ray=reflect(-viewer,n);
@@ -185,19 +216,37 @@ void main() {
         vec3 bottom=vec3(0.72,0.59,0.39)*(0.72+0.33*noise(floor_pos*9.0)+0.38*caustic*fine);
         vec3 bed=mix(vec3(0.025,0.255,0.255),bottom,transmission)
             *mix(1.0,0.24,night)*(0.56+0.44*visibility);
+        if(flood) bed=mix(vec3(0.24,0.21,0.12),vec3(0.052,0.138,0.116),depth*1.6)*(0.72+0.35*noise(floor_pos*3.0))*mix(1.0,0.22,night);
         float altitude=max(ray.y,0.0);
         vec3 sky_color=mix(haze,vec3(0.23,0.47,0.59),pow(altitude,0.44));
         float cloud=noise(ray.xz/(altitude+0.22)*vec2(2.4,6.4));
         sky_color=mix(sky_color,vec3(0.89,0.81,0.71),0.4*smoothstep(0.54,0.88,cloud));
         sky_color=mix(sky_color,mix(night_haze,vec3(0.03,0.05,0.10),altitude),night);
-        if (graphics.x>0.5) { sky_color=lake_ray(world,ray,sky_color,night); }
+        if (!flood && graphics.x>0.5) { sky_color=lake_ray(world,ray,sky_color,night); }
+        if(flood){
+            for(int j=0;j<4;j++){
+                vec3 delta=vec3(j<2?-5.:13.,1.16,j%2==0?-12.:12.)-vec3(p.x,world.y,p.y);
+                vec3 extent=vec3(6.,1.2,5.);
+                vec3 inv=1.0/(ray+vec3(0.00001));
+                vec3 t=delta*inv, w=extent*abs(inv);
+                vec3 near=t-w, far=t+w;
+                float hit=max(near.x,max(near.y,near.z));
+                if(hit>0. && hit<min(far.x,min(far.y,far.z))){
+                    vec3 local=ray*hit-delta;
+                    float pane=step(abs(local.y-0.15),0.7)*step(abs(fract((near.x>near.z?local.z/1.87:local.x/2.35)+0.5)-0.5),0.31);
+                    sky_color=mix(vec3(0.26,0.13,0.075),vec3(0.05,0.08,0.09),pane)*mix(1.0,0.2,night);
+                    break;
+                }
+            }
+            fresnel=min(fresnel,0.68);
+        }
         color=mix(bed,sky_color,fresnel);
         float glint=max(dot(ray,sun),0.0);
         float moon=max(dot(ray,normalize(vec3(0.31,0.26,0.91))),0.0);
         color+=vec3(1.0,0.86,0.65)*(1.4*pow(glint,470.0)+0.21*pow(glint,36.0))*visibility*(1.0-night);
         color+=vec3(0.58,0.73,0.93)*night*pow(moon,235.0);
         float surf=1.0-smoothstep(0.0,0.23,depth+0.06*sin(time*2.4+theta*14.0));
-        color=mix(color,vec3(0.88,0.86,0.74)*mix(1.0,0.23,night),surf*noise(p*6.0+time*0.45)*0.58);
+        color=mix(color,vec3(0.88,0.86,0.74)*mix(1.0,0.23,night),surf*noise(p*6.0+time*0.45)*(flood?0.12:0.58));
         color = mix(color, fog_color, 1.0 - exp(-length(world - eye.xyz) * 0.0038));
     } else {
         vec3 n = normalize(normal);
@@ -250,6 +299,11 @@ void main() {
             steel*=1.0-patina*0.82;
         }
         vec3 viewer=normalize(eye.xyz-world);
+        if (sky< -2.5 && weather.z>0.0) {
+            float dust=weather.z*clamp(0.35+0.46*max(n.y,0.0)+0.4*broad+0.25*grain,0.0,0.91);
+            base=mix(base,vec3(0.75,0.54,0.33),dust);
+            steel*=1.0-dust;
+        }
         float wet=rain*max(n.y,0.0)*smoothstep(-0.3,0.22,broad);
         base*=1.0-0.26*wet;
         steel=max(steel,wet);
@@ -275,14 +329,16 @@ void main() {
         float room = 0.0;
         for (int i = 0; i < 3; ++i) {
             vec2 center = houses[i].xy - vec2(2.0, -3.0);
-            room = max(room, 1.0 - smoothstep(0.25, 4.7, length(world.xz - center)));
+            float flicker=noise(vec2(floor(journey.w*9.0),center.x));
+            float bulb=mix(0.09,1.0,smoothstep(0.12,0.31,flicker));
+            room = max(room,bulb*houses[i].z*(1.0-smoothstep(0.25,5.5,length(world.xz-center))));
         }
         vec3 moonlight = vec3(0.26, 0.39, 0.59) * (0.74 + 0.26 * clamp(n.y, 0.0, 1.0));
         float flood = spotlight.z * (1.0 - smoothstep(3.0, 42.0,
             length(vec3(world.x - spotlight.x, world.y - 2.9, world.z - spotlight.y))));
         vec3 station_delta = world - vec3(station_light.x - 3.5, 3.2, station_light.y);
         float loading_lamp = station_light.z * (1.0 - smoothstep(0.9, 10.1, length(station_delta)));
-        vec3 night_light = moonlight + lantern * (near_light * 0.73 + lamp * 0.90 + room * 0.40 + loading_lamp * 1.15)
+        vec3 night_light = moonlight + lantern * (near_light * 0.73 + lamp * 0.90 + room * 0.82 + loading_lamp * 1.15)
             + vec3(0.82, 0.93, 1.0) * flood * 1.05;
         float depth = min(world.z - tunnel.x, tunnel.y - world.z);
         float interior = tunnel.w * (1.0 - smoothstep(tunnel.z + 0.02, tunnel.z + 0.55, abs(world.x)))
@@ -310,6 +366,9 @@ void main() {
             }
             color *= 1.0 - shadow * 0.33;
         }
+        if (pit.x>=31.9 && pit.x<48.1 && pit.y<8.1 && world.y<0.0) {
+            color=color*0.12+base*texture_origin.z*vec3(1.0,0.89,0.64)*(1.0-smoothstep(0.0,11.0,length(vec3(pit.x-40.,world.y,pit.y-3.))));
+        }
         if (sky > 1.5) { color = max(color, pigment * mix(0.76, 0.98, night) * (1.0 - interior * 0.90)); }
         float low_dust = exp(-max(world.y, 0.0) * 0.16);
         float dust = 1.0 - exp(-distance_to_eye * (0.0038 + low_dust * 0.002 + weather.x * 0.05));
@@ -325,6 +384,16 @@ void main() {
         color=mix(color,fog,1.0-exp(-dist*(0.034*mist+0.006*rain)));
         color*=mix(vec3(1.0),vec3(0.69,0.76,0.85),rain);
         color+=vec3(0.47,0.57,0.71)*lightning;
+        if (snow_rate>0.0 && (sky_weather.z<0.5 || dist>3.5)) {
+            for(int i=0;i<3;i++){
+                float level=float(i)+1.0;
+                vec2 cell=uv*vec2(57.0,32.0)*level+vec2(sin(journey.w*0.9+level)+journey.w*1.6,journey.w*(4.0+level));
+                vec2 id=floor(cell);
+                vec2 off=0.16+0.68*vec2(hash(id),hash(id+13.0));
+                float flake=1.0-smoothstep(0.01,0.114,length(fract(cell)-off));
+                color=mix(color,vec3(0.91,0.95,1.0),flake*step(0.76,hash(id+5.0))*snow_rate*0.79);
+            }
+        }
         if (rain>0.0 && graphics.x>0.5 && (sky_weather.z<0.5 || dist>3.5)) {
             vec2 streak=vec2(uv.x*147.0+uv.y*29.0,uv.y*11.0+journey.w*17.0);
             float drops=step(0.83,hash(floor(streak)))*smoothstep(0.4,0.5,fract(streak.x))

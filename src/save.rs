@@ -276,7 +276,7 @@ impl Game {
         self.fuel_patch_remaining.write(&mut bytes);
         self.signal_site.write(&mut bytes);
         self.signal_stage.write(&mut bytes);
-        encode!(self, &mut bytes; battery, lights, generator, paint, trim, channel, crops, pressure, school_seen);
+        encode!(self, &mut bytes; battery, lights, generator, paint, trim, channel, crops, pressure, school_seen, parked, closed, grit, sidings, reverse, powered, searched, radio_roll, secret_wait);
         checksum(&bytes).write(&mut bytes);
         bytes
     }
@@ -349,9 +349,20 @@ impl Game {
             if !payload.is_empty() {
                 decode!(game, &mut payload; battery, lights, generator, paint, trim, channel, crops, pressure);
                 if !payload.is_empty() {game.school_seen=bool::read(&mut payload)?;}
+                if !payload.is_empty() {
+                    decode!(game,&mut payload; parked, closed, grit);
+                    if !payload.is_empty(){decode!(game,&mut payload; sidings,reverse,powered,searched);
+                        if !payload.is_empty(){decode!(game,&mut payload; radio_roll,secret_wait);}
+                    }
+                    else {game.sidings=(0..game.parked.len()).map(|i|game.coupler()-i as f64*super::WAGON_SPACING as f64).collect();}
+                    if game.sidings.len()!=game.parked.len() || !(0.0..=1.0).contains(&game.grit){return Err(invalid());}
+                    for &i in game.closed.keys() {game.doors.insert(i,1.);}
+                }
+                let car=|i:u32| game.wagons.get(i as usize).or_else(||game.parked.get((u32::MAX-i) as usize));
+                if game.closed.keys().any(|&i| !matches!(car(i),Some(Wagon::Cargo|Wagon::Shelter))) {return Err(invalid());}
                 if !(0.0..=100.0).contains(&game.battery) || game.paint>=5 || game.trim>=5 || game.channel>=3
                     || !(0.0..=12.0).contains(&game.pressure)
-                    || game.crops.iter().any(|(&i,p)| game.wagons.get(i as usize)!=Some(&Wagon::Greenhouse)
+                    || game.crops.iter().any(|(&i,p)| car(i)!=Some(&Wagon::Greenhouse)
                         || !(0.0..=60.0).contains(p)) { return Err(invalid()); }
             }
             if game.signal_site < 0 || game.signal_stage > 3 { return Err(invalid()); }
@@ -373,10 +384,55 @@ mod tests {
     use crate::route::{Fork, Furniture};
 
     #[test]
+    fn rare_radio_respects_story_and_save() {
+        let seed=(0u64..10000).find(|n|crate::game::mix_seed((n+1)^0x1077)%50==0).unwrap();
+        let mut g=Game::with_seed(seed);
+        g.channel=2;g.broadcast=15.;g.radio_time=2.;g.radio=crate::story::SIGNAL.into();
+        g.journey_tick(0.05,0.);
+        assert_eq!(g.radio,crate::story::SIGNAL);
+        assert_eq!(g.radio_roll,0);
+        g.radio_time=0.;g.journey_tick(0.05,0.);
+        assert_eq!(g.radio,crate::game::SECRET_FM);
+        assert!((g.radio_time-24.7).abs()<0.05);
+        let mut restored=Game::decode(&g.encode()).unwrap();
+        assert_eq!((restored.radio_roll,restored.secret_wait),(1,300.));
+        restored.radio_roll=0;restored.broadcast=15.;restored.radio_time=0.;
+        restored.journey_tick(0.05,0.);
+        assert_ne!(restored.radio,crate::game::SECRET_FM);
+    }
+
+    #[test]
+    fn parked_cars_keep_their_contents() {
+        let mut g=Game::with_seed(11);
+        g.wagons=vec![Wagon::Greenhouse,Wagon::Shelter,Wagon::Flatbed];
+        g.crops.insert(0,39.);
+        g.closed.insert(1,true);
+        g.furniture_on_wagons.insert(1,1<<Furniture::Chair.code());
+        g.furniture_poses.insert((1,Furniture::Chair.code()),Furniture::Chair.default_pose());
+        g.yard_key(19);
+        g.yard_key(25);
+        assert_eq!(g.crops[&1],39.);
+        g.yard_key(10);
+        g.yard=Some(0);
+        g.yard_key(10);
+        let mut saved=Game::decode(&g.encode()).unwrap();
+        assert_eq!(saved.wagons,[Wagon::Flatbed]);
+        saved.journey_tick(2.,0.);
+        saved.yard=Some(2);
+        saved.yard_key(10);
+        saved.yard=Some(2);
+        saved.yard_key(10);
+        assert_eq!(saved.crops[&2],39.);
+        assert!(saved.has_wagon_furniture(1,Furniture::Chair));
+        assert!(saved.furniture_poses.contains_key(&(1,Furniture::Chair.code())));
+        assert!(saved.closed.contains_key(&1));
+    }
+
+    #[test]
     fn journey_and_pre_journey_saves() {
         let mut game=Game::with_seed(11);
         let mut old=game.encode();
-        old.truncate(old.len()-4-4-2-3-4-4-1);
+        old.truncate(old.len()-4-4-2-3-4-4-1-12-13-12);
         checksum(&old).write(&mut old);
         assert_eq!(Game::decode(&old).unwrap().battery,85.);
         game.wagons.push(Wagon::Greenhouse);
@@ -391,7 +447,7 @@ mod tests {
         assert_eq!(saved.crops[&0],39.);
         assert!(saved.school_seen);
         let mut prior = game.encode();
-        prior.truncate(prior.len()-5);
+        prior.truncate(prior.len()-5-12-13-12);
         checksum(&prior).write(&mut prior);
         assert!(!Game::decode(&prior).unwrap().school_seen);
     }

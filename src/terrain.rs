@@ -31,7 +31,7 @@ pub struct Row {
     pub scrub: f32,
     seed: u64,
     clear: [f32;2],
-    gorge_end: f32,
+    gorge_end: f32, pit:f32,
 }
 
 impl Row {
@@ -56,11 +56,15 @@ impl Row {
             clear[i]=clear[i].max(x.abs()+30.);
         }
         let gorge_end = (z-game.bridge(z)).abs()-48.;
-        Self { z,index,rock,scrub,seed,clear,gorge_end }
+        let (_,kind,center)=game.site(z);
+        if (center-z).abs()<44. {clear[1]=80.;}
+        let pit=if kind==2 {(center-z).abs()}else{100.};
+        Self { z,index,rock,scrub,seed,clear,gorge_end,pit }
     }
 
     pub fn vertex(&self, i: i32) -> [f32;3] {
         let x = i as f32 * STEP;
+        if (self.pit<=4. && x>=16. && x<=48.) || (self.pit<=8. && x>=32. && x<=48.) {return [x,-((x-16.)*0.25).min(4.),self.z];}
         let d = x.abs()-self.clear[usize::from(x>0.)];
         // Keep a full mesh cell flat around the cut, including diagonal triangles.
         let rim = smooth((self.gorge_end.max(x.abs()-86.)-STEP)/32.);
@@ -83,11 +87,23 @@ impl Row {
     }
 }
 
+// Local floodplain coordinates, shared by the shoreline and walking collision.
+pub fn flood_radius(t:f32)->f32{
+    1.+0.056*(5.*t).sin()+0.034*(9.*t).cos()+0.018*(17.*t).sin()
+}
+pub fn flood_depth(x:f32,dz:f32)->f32{
+    let (a,b)=((x-45.)/25.,dz/27.);
+    0.62*smooth((1.-a.hypot(b)/flood_radius(b.atan2(a)))*4.)
+}
 pub fn height(game: &Game,x: f32,z: f32) -> f32 {
     let mountain = if x.abs() >= Tunnel::HALF_WIDTH*1.14 {
         Tunnel::near(game.origin(),z,0.).map_or(0.,|t|t.mountain_height(x,z))
     } else {0.};
-    if x.abs()<19. {return mountain;}
+    if x.abs()<16. {return mountain;}
+    if (16.0..75.).contains(&x){
+        let (_,i,c)=game.site(z);
+        if i==3 && (c-z).abs()<31. {return -flood_depth(x,z-c);}
+    }
     let (u,v)=(x/STEP,z/STEP);
     let (i,j)=(u.floor() as i32,v.floor() as i32);
     let (a,b)=(Row::new(game,j),Row::new(game,j+1));
@@ -95,5 +111,5 @@ pub fn height(game: &Game,x: f32,z: f32) -> f32 {
     let (p,q)=(a.vertex(i+1)[1],b.vertex(i)[1]);
     let h = if s+t<=1. {a.vertex(i)[1]*(1.-s-t)+p*s+q*t}
         else {b.vertex(i+1)[1]*(s+t-1.)+p*(1.-t)+q*(1.-s)};
-    mountain.max(h)
+    if mountain>0. {mountain.max(h)}else{h}
 }

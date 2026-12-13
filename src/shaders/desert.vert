@@ -23,7 +23,9 @@ void main() {
         if (sky > 2.5 && sky < 3.5) {
             vec2 p = position.xz-lake.xy;
             float t = light_cycle.w;
-            float fade = 1.0-smoothstep(0.65,0.99,length(p/lake.zw));
+            bool village=position.x>15.0;
+            if(village) p=vec2(position.x-45.0,mod(position.z+journey.x-556.0,2280.0)-1140.0);
+            float fade = 1.0-smoothstep(0.58,0.87,length(p/(village?vec2(25.,27.):lake.zw)));
             world.y += fade*(0.031*sin(dot(p,vec2(1.7,0.8))-2.3*t)
                 +0.015*sin(dot(p,vec2(-1.3,2.7))+2.9*t))*(0.75+0.48*weather.x);
         }
