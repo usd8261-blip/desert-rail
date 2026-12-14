@@ -44,6 +44,7 @@ impl Game {
             }
             10 if i<n=>{
                 let car=self.wagons[i];
+                if car==Wagon::Power && self.road.reserve>0.1 {self.message("Сначала отключи генератор и разряди АКБ");return;}
                 if car==Wagon::Cargo && self.cargo_wood.max(self.cargo_metal)>self.cargo_capacity().saturating_sub(40) {
                     self.message("Сначала разгрузи склад.");return;
                 }
@@ -80,6 +81,11 @@ impl Game {
     }
 
     pub fn toggle_door(&mut self) {
+        let (a,b)=self.carriage_local(self.x,self.z,self.train);
+        if self.aboard || (a.abs()<1.7 && (b+3.34).abs()<1.65) {
+            if !self.aboard && (b+3.34).abs()<0.33 {self.message("Отойди от двери");return;}
+            self.road.shut=!self.road.shut;return;
+        }
         if let Some(i)=self.door_near(){
             let shut=self.closed.contains_key(&i);
             if shut {self.closed.remove(&i);} else {self.closed.insert(i,true);}

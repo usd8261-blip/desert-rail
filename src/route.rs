@@ -133,7 +133,7 @@ impl Station {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Wagon { Flatbed, Water, Workshop, Spotlight, Shelter, Cargo, Greenhouse }
+pub enum Wagon { Flatbed, Water, Workshop, Spotlight, Shelter, Cargo, Greenhouse, Power }
 
 impl Wagon {
     pub fn entry(self) -> (f32, f32) {
@@ -143,7 +143,7 @@ impl Wagon {
             _ => (2.98, 0.45),
         }
     }
-    pub const ALL: [Self; 7] = [Self::Flatbed, Self::Water, Self::Workshop, Self::Spotlight, Self::Shelter, Self::Cargo, Self::Greenhouse];
+    pub const ALL: [Self; 8] = [Self::Flatbed, Self::Water, Self::Workshop, Self::Spotlight, Self::Shelter, Self::Cargo, Self::Greenhouse,Self::Power];
 
     pub fn code(self) -> u8 { Self::ALL.iter().position(|&wagon| wagon == self).unwrap() as u8 }
 
@@ -151,7 +151,7 @@ impl Wagon {
         match self {
             Self::Flatbed => (4, 6), Self::Water => (5, 8),
             Self::Workshop => (7, 9), Self::Spotlight => (4, 10),
-            Self::Shelter => (8, 8), Self::Cargo => (9, 7), Self::Greenhouse => (7, 6),
+            Self::Shelter => (8, 8), Self::Cargo => (9, 7), Self::Greenhouse => (7, 6),Self::Power=>(6,12),
         }
     }
 
@@ -159,7 +159,7 @@ impl Wagon {
         match self {
             Self::Flatbed => "Платформа", Self::Water => "Цистерна",
             Self::Workshop => "Мастерская", Self::Spotlight => "Прожектор",
-            Self::Shelter => "Крытый вагон", Self::Cargo => "Складской вагон", Self::Greenhouse => "Теплица",
+            Self::Shelter => "Крытый вагон", Self::Cargo => "Складской вагон", Self::Greenhouse => "Теплица",Self::Power=>"Энергоблок",
         }
     }
 
@@ -170,7 +170,7 @@ impl Wagon {
             Self::Workshop => "Ремонт за металлолом",
             Self::Spotlight => "Свет вокруг поезда",
             Self::Shelter => "Стены и крыша от бури",
-            Self::Cargo => "До 40 досок и 40 металла", Self::Greenhouse => "Вода → 3 еды",
+            Self::Cargo => "До 40 досок и 40 металла", Self::Greenhouse => "Вода → 3 еды",Self::Power=>"Генератор и АКБ",
         }
     }
 }

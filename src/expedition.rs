@@ -11,6 +11,7 @@ impl Game {
         }).min_by_key(|t|(t.0-d).abs()).unwrap()
     }
     pub fn marker(&self)->String {
+        if let Some(h)=self.road_hint(){return h;}
         if let Some((name,_))=self.village_clue(){return format!("Q  ·  {name}");}
         if self.aboard && self.reverse && !self.sidings.is_empty(){return format!("До сцепки · {:.1} м",self.clearance());}
         let z=if self.aboard{self.train}else{self.z};
@@ -28,7 +29,8 @@ impl Game {
         let (_,i,c)=self.site(z);let a=x-40.;let b=(z-c).abs();
         if b>36. {return false;}
         match i {
-            0|3|4=>[0.,18.].into_iter().any(|u|(a-u).abs()<6.2 && (b-12.).abs()<5.2),
+            0|4=>self.indoor_wall(x,z),
+            3=>[0.,18.].into_iter().any(|u|(a-u).abs()<6.2 && (b-12.).abs()<5.2),
             1=>a>8. && a<19. && b<31.,
             2=> (a< -8. && a> -24. && (3.6..4.5).contains(&b)) || (a.abs()<8.5 && b<8.5 && (a>7.5 || b>7.5 || a< -7.5 && b>3.6)),
             5=>a.abs()<3.2 && (b-8.).abs()<3.2,
@@ -47,6 +49,7 @@ impl Game {
         })
     }
     pub fn explore(&mut self){
+        if self.road_action(){return;}
         if let Some((_,line))=self.village_clue(){self.message(line);self.notice_time=6.;return;}
         if let Some((x,z,y))=self.ladder(){
             (self.x,self.z,self.y)=(x,z,y);self.vertical_speed=0.;self.grounded=true;return;

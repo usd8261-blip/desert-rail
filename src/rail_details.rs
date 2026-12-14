@@ -10,7 +10,7 @@ fn windscreen(s:&mut Scene,g:&Game) {
         let span=if g.biome(g.train)==4 {1.} else {g.rain()};
         let t=-0.96+span*(0.96+0.96*(g.motion_time*5.2).sin());
         let x=side*0.81;
-        if span>0. && g.cab && g.aboard {
+        if span>0. && g.cab && g.aboard && !g.road.cracked {
             let first=s.vertices.len();
             s.face(&[[x-0.385,2.54,-0.79],[x+0.385,2.54,-0.79],[x+0.385,3.68,-0.79],[x-0.385,3.68,-0.79]],WHITE);
             let mut pane=[s.vertices[first];6];

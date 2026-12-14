@@ -161,7 +161,11 @@ fn mix_seed(mut value: u64) -> u64 {
 }
 
 pub const SECRET_FM:&str="107.7 FM · Что это было?!";
+include!("road.rs");
+#[path="crew.rs"] pub mod crew;
+#[cfg(test)] #[path="road_tests.rs"] mod road_tests;
 pub struct Game {
+    pub road:Road,
     pub driver_line: Option<crate::audio::DriverLine>,
     pub(crate) signal_site: i64,
     pub(crate) signal_stage: u8,
@@ -255,7 +259,7 @@ impl Game {
 
     pub(crate) fn with_seed(loot_seed: u64) -> Self {
         Self {
-            signal_site: 404, signal_stage: 0, village_arrival: false, recording_started: false, school_seen:false, school_caption:0.,
+            road:Road::new(),signal_site: 404, signal_stage: 0, village_arrival: false, recording_started: false, school_seen:false, school_caption:0.,
             driver_line: None,
             loot_seed,
             storm_clock: 0.0, day_clock: 24.0, day: 1, zombies: Vec::new(),
@@ -790,6 +794,7 @@ impl Game {
         let player_z = if self.aboard { self.train } else { self.z };
         let near_village = self.signal_stage >= 2
             && self.signal_village().is_some_and(|(_, z)| (player_z - z).abs() < 68.0);
+        if self.in_haven() { self.zombies.retain(|m| (m.x-30.).hypot(m.z-self.road.haven)>35.);return; }
         if !night && !near_village {
             self.zombies.clear();
             self.spawn_timer = 0.0;
@@ -914,13 +919,14 @@ impl Game {
                 self.message("Здесь можно переждать ночь после заката.");
             } else {
                 self.resting = true;
+                if mix_seed(self.loot_seed^self.day as u64)%3==0 {self.road.dream=5.;self.road.thud=true;}
                 self.message("Отдых до рассвета. X — встать.");
             }
         }
     }
 
     pub fn sheltered(&self) -> bool {
-        self.aboard
+        self.aboard || self.tower_at(self.x,self.z).is_some()
             || self.tunnel_near(self.z, 0.0).is_some_and(|tunnel| tunnel.contains(self.x, self.z))
             || (self.y >= DECK - 0.05 && self.in_cabin(1.12))
             || self.inside_shelter()
@@ -1020,12 +1026,12 @@ impl Game {
                 let depot_track = fork.enabled(self.dense_forks_through) && self.chosen_route(fork) == Route::Depot
                     && (fork.start..fork.start + FORK_LENGTH).contains(&self.train);
                 let limit: f32 = if depot_track { 17.0 } else { 24.0 };
-                let limit = if self.reverse {6.} else {limit};
+                let limit = if self.reverse {6.} else {limit-self.storm()*5.-self.rain()*3.};
                 let limit = limit.min(9.0 + self.condition * 0.30);
                 let limit = if self.engine_fault().is_some() { limit.min(15.0) } else { limit };
                 self.speed = self.speed + (limit - self.speed).clamp(-8.0 * dt, 14.0 * dt);
             } else {
-                let deceleration = if forward < 0.0 { 38.0 } else { 6.0 };
+                let deceleration = if forward < 0.0 { 38.0-6.*self.rain() } else { 6.0 };
                 self.speed = (self.speed - deceleration * dt).max(0.0);
             }
             let mut distance = self.speed * dt;
@@ -1066,6 +1072,7 @@ impl Game {
         self.update_radio(dt);
         self.journey_tick(dt,forward);
         self.update_cars(dt);
+        self.road_tick(dt);
         self.update_signal_story();
 
         // Keep local coordinates precise even after a long trip.
@@ -1073,6 +1080,8 @@ impl Game {
         if anchor.abs() >= REBASE as f32 {
             let shift = if anchor.is_sign_positive() { REBASE } else { -REBASE };
             self.origin += shift;
+            self.road.haven-=shift as f32;self.road.start[2]-=shift as f32;
+            for v in &mut self.road.shards {v[2]-=shift as f32;}
             if let Some((z,_))=&mut self.flock {*z-=shift as f32;}
             for p in &mut self.prints {p.1-=shift as f32;}
             self.train -= shift as f32;
@@ -1153,6 +1162,8 @@ impl Game {
     }
 
     fn wall(&self, x: f32, z: f32) -> bool {
+        if (x-31.).abs()<7. && ((z-self.road.haven).abs()-12.).abs()<3. {return true;}
+        if self.road.door>0.6 && {let (a,b)=self.carriage_local(x,z,self.train);a.abs()<0.65 && (b+3.34).abs()<0.2} {return true;}
         if self.site_wall(x,z) || self.sidings.iter().any(|&p|{
             let c=(p-self.origin as f64) as f32;
             if (c-z).abs()>5. {return false;}
@@ -1182,6 +1193,7 @@ impl Game {
             let blocked=matches!(wagon,Wagon::Cargo|Wagon::Shelter) && (1.17..1.52).contains(&x)
                 && z.abs()<wagon.entry().1 && z.abs()>=wagon.entry().1*(1.-door) && door>0.;
             blocked || furniture || match wagon {
+                Wagon::Power => x.abs()>0.68 && x.abs()<1.44 && z.abs()<2.3,
                 Wagon::Greenhouse => (0.66..1.34).contains(&x.abs()) && z.abs()<2.45,
                 Wagon::Flatbed => false,
                 Wagon::Water => x.abs() < 0.96 && z.abs() < 2.38,
@@ -1215,6 +1227,7 @@ impl Game {
     }
 
     fn walk(&mut self, dt: f32, forward: f32, strafe: f32) {
+        if self.road.lift.is_some(){return;}
         let riding = self.mounted.is_some();
         let stride = if riding { 15.0 } else { 6.5 };
         let stride = if self.sheltered() { stride } else { stride * (1.0 - self.storm() * 0.25) };
@@ -1234,7 +1247,7 @@ impl Game {
         }
         self.x = x;
         self.z = z;
-        let floor = self.roof(x,z).filter(|h| self.y>=h-0.18).unwrap_or_else(||self.surface(x,z));
+        let floor = self.indoor_floor(x,z).or_else(||self.roof(x,z).filter(|h| self.y>=h-0.18)).unwrap_or_else(||self.surface(x,z));
         self.vertical_speed -= 16.0 * dt;
         self.y += self.vertical_speed * dt;
         self.grounded = self.y <= floor && self.vertical_speed <= 0.0;
@@ -1345,6 +1358,7 @@ impl Game {
     fn collect(&mut self, house: House) {
         let loot = self.loot(house);
         self.looted.insert(house.id);
+        if house.id.rem_euclid(3)==0 {self.road.cells+=1;}
         self.cans += loot.cans;
         self.wood += loot.wood;
         self.metal += loot.metal;
@@ -1364,7 +1378,7 @@ impl Game {
         self.ammo += ammo;
         let found: Vec<_> = [
             ("Топливо", loot.cans), ("Доски", loot.wood), ("Металл", loot.metal),
-            ("Еда", loot.food), ("Вода", loot.water), ("Патроны", ammo),
+            ("Батарейки",u32::from(house.id.rem_euclid(3)==0)), ("Еда", loot.food), ("Вода", loot.water), ("Патроны", ammo),
             ("Цистерна", if fill_tank { self.reserve_water } else { 0 }),
         ].into_iter().filter(|&(_, count)| count > 0)
             .map(|(name, count)| format!("{name} ×{count}")).collect();
@@ -1418,6 +1432,8 @@ impl Game {
                 self.recording_started = true;
             }
             Some(Action::Drive) => {
+                self.road.board=0.94;
+                self.road.start=[self.x,self.eye_height(),self.z,self.yaw,self.pitch];
                 self.aboard = true;
                 self.pitch = -0.16;
                 if self.cans > 0 {
@@ -1462,6 +1478,10 @@ impl Game {
             Some(Action::WagonService(Wagon::Spotlight)) => {
                 self.spotlight_on = !self.spotlight_on;
                 self.message(if self.spotlight_on { "Прожектор включён." } else { "Прожектор выключен." });
+            }
+            Some(Action::WagonService(Wagon::Power)) => {
+                self.generator=!self.generator;
+                self.message(if self.generator {"Электростанция включена"}else{"Электростанция выключена"});
             }
             Some(Action::WagonService(Wagon::Greenhouse)) => self.garden(),
             Some(Action::WagonService(Wagon::Flatbed)) => {}

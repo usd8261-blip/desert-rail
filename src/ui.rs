@@ -81,6 +81,9 @@ pub struct Ui {
     settings_return: Page,
     state: SaveState,
     pub status: String,
+    pub direct: Option<String>,
+    pub vpn_error: String,
+    pub room: String,
     pub mouse: Point,
     wagon: Wagon,
     furniture: Furniture,
@@ -99,6 +102,7 @@ impl Ui {
     pub fn playing() -> Self {
         Self {
             page: Page::Playing, intro_elapsed: 0.0, state: SaveState::Empty, status: String::new(),
+            direct: None, vpn_error: String::new(), room: String::new(),
             village_scene: None, recording_time: 0.0,
             settings: Settings::default(), settings_return: Page::Title,
             mouse: Point { x: -1, y: -1 }, wagon: Wagon::Flatbed, furniture: Furniture::Table,
@@ -141,6 +145,7 @@ impl Ui {
     }
 
     pub fn save(&mut self, game: &Game, slot: &Slot, manual: bool) -> bool {
+        if game.road.net==2 {return false;}
         match slot.write(game) {
             Ok(()) => {
                 self.state = SaveState::Ready(Summary::from(game));

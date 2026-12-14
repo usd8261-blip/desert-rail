@@ -135,6 +135,7 @@ struct Program {
     shadow_group: vk::BindGroup,
     frame_buffer: vk::Buffer,
     frame_group: vk::BindGroup,
+    mirrors:[(vk::Buffer,vk::BindGroup);2],
     overlay_layout: vk::BindGroupLayout,
 }
 
@@ -164,6 +165,11 @@ impl Program {
             entries: &[vk::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() }],
         });
 
+        let mirrors=std::array::from_fn(|_|{
+            let b=buffer(device,"Rear view",size_of::<Frame>() as u64,vk::BufferUsages::COPY_DST|vk::BufferUsages::UNIFORM);
+            let group=device.create_bind_group(&vk::BindGroupDescriptor{label:None,layout:&frame_layout,entries:&[vk::BindGroupEntry{binding:0,resource:b.as_entire_binding()}]});
+            (b,group)
+        });
         let shadow_layout = device.create_bind_group_layout(&vk::BindGroupLayoutDescriptor {
             label: Some("Sun shadow map layout"),
             entries: &[
@@ -281,7 +287,7 @@ impl Program {
             }),
             multisample: Default::default(), multiview: None,
         });
-        Self { scene, glass, overlay, shadow, shadow_view, shadow_group, frame_buffer, frame_group, overlay_layout }
+        Self { scene, glass, overlay, shadow, shadow_view, shadow_group, frame_buffer, frame_group, mirrors, overlay_layout }
     }
 }
 
@@ -345,9 +351,9 @@ impl Frame {
             sky_weather: [game.rain(),game.day_clock.min(160.-game.day_clock),game.sheltered() as u8 as f32,(if game.blood(){2.}else{0.})+(game.cab && game.aboard) as u8 as f32],
             weather: [game.storm(), game.storm_clock, game.grit, (game.biome(z)==4) as u8 as f32],
             light_cycle: [game.darkness(), game.shot_flash * 11.1, (!game.aboard) as u8 as f32, game.day_clock],
-            texture_origin: [game.origin().rem_euclid(65_536) as f32, (1440+4560*(game.origin()+z.floor() as i64-1440+2280).div_euclid(4560)-game.origin()) as f32, game.powered.contains(&game.site(z).0) as u8 as f32, 0.0],
+            texture_origin: [game.origin().rem_euclid(65_536) as f32, (1440+4560*(game.origin()+z.floor() as i64-1440+2280).div_euclid(4560)-game.origin()) as f32, game.powered.contains(&game.site(z).0) as u8 as f32, game.road.lamp as u8 as f32],
             graphics: [u8::from(settings.effects) as f32, u8::from(settings.shadows) as f32,
-                settings.draw_distance(), 0.0],
+                settings.draw_distance(), (game.road.panel==1) as u8 as f32],
         }
     }
 }
@@ -467,6 +473,11 @@ impl Renderer {
                 }
             }
         }
+        if game.road.dream>0. && menu.page==Page::Playing && let Some((x,z))=game.signal_village(){
+            let t=game.road.dream;
+            scene.eye=[x-0.9*t,1.3,z+0.04*(15.*t).sin()];
+            scene.angles=[1.,0.,0.,1.];
+        }
         scene.vertices.clear();
 
         for [x,y] in [[-1.0,-1.0],[3.0,-1.0],[-1.0,3.0]] {
@@ -482,8 +493,9 @@ impl Renderer {
             ground.color[3] = -0.75;
             scene.vertices.push(ground);
         }
-        scenery(&mut scene, game, menu.settings.draw_distance());
-        let constants = Frame::new(game, &scene, &self.config, menu.settings);
+        if game.road.panel==1 {crate::render::inspect(&mut scene,game);}else{scenery(&mut scene, game, menu.settings.draw_distance());}
+        let mut constants = Frame::new(game, &scene, &self.config, menu.settings);
+        if game.road.dream>0. && menu.page==Page::Playing{constants.graphics[3]= -game.road.dream;}
         let opaque_count = scene.vertices.len() as u32;
         // Blend complete panes back to front after the train, vegetation and terrain.
         let distance = |pane: &[DrawVertex;6]| {
@@ -542,6 +554,34 @@ impl Renderer {
         if opaque_count < self.world_vertices.len() as u32 {
             pass.set_pipeline(&self.program.glass);
             pass.draw(opaque_count..self.world_vertices.len() as u32, 0..1);
+        }
+        if game.aboard && game.cab && menu.page==Page::Playing && game.road.panel==0 && game.road.dream<=0. && menu.village_scene.is_none() && size.width>=800 {
+            drop(pass);
+            pass=encoder.begin_render_pass(&vk::RenderPassDescriptor{
+                label:Some("Cab mirrors"),
+                color_attachments:&[Some(vk::RenderPassColorAttachment{view,resolve_target:None,ops:vk::Operations{load:vk::LoadOp::Load,store:vk::StoreOp::Store}})],
+                depth_stencil_attachment:Some(vk::RenderPassDepthStencilAttachment{view:&self.targets.depth,depth_ops:Some(vk::Operations{load:vk::LoadOp::Clear(1.),store:vk::StoreOp::Discard}),stencil_ops:None}),
+                timestamp_writes:None,occlusion_query_set:None});
+            pass.set_pipeline(&self.program.scene);
+            pass.set_vertex_buffer(0,self.vertex_buffer.slice(..));
+            pass.set_bind_group(1,&self.program.shadow_group,&[]);
+            let width=(size.width/5) as f32;
+            for (j,(buf,group)) in self.program.mirrors.iter().enumerate(){
+                let sign=if j==0{-1.}else{1.};
+                let mut frame=constants;
+                let yaw=game.track_yaw(game.train);
+                let (sn,cs)=yaw.sin_cos();
+                frame.eye=[game.train_x()+2.55*sign*cs-2.*sn,3.55,game.train-2.*cs-2.55*sign*sn,1.];
+                let (a,b)=(yaw+std::f32::consts::PI+sign*0.12).sin_cos();
+                frame.angles=[a,b,-0.16,0.9871];
+                frame.viewport[2]=frame.viewport[0]*1.37;
+                self.queue.write_buffer(buf,0,bytemuck::bytes_of(&frame));
+                let x=size.width as f32/2.+if j==0{-width-6.}else{6.};
+                pass.set_viewport(x,12.,width,72.,0.,1.);
+                pass.set_bind_group(0,group,&[]);
+                pass.draw(0..opaque_count,0..1);
+            }
+            pass.set_viewport(0.,0.,size.width as f32,size.height as f32,0.,1.);
         }
         pass.set_pipeline(&self.program.overlay);
         pass.set_bind_group(0, &self.targets.overlay_group, &[]);

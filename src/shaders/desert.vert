@@ -14,6 +14,7 @@ void main() {
     pigment = vertex_color.rgb;
     if (sky > 0.5 && sky < 1.5) {
         vec2 screen = position.xy * viewport.xy / viewport.z;
+        if(eye.w>0.5) screen.x=-screen.x;
         float up = screen.y * cp + sp;
         float ahead = cp - screen.y * sp;
         world = vec3(screen.x * cy + ahead * sy, up, ahead * cy - screen.x * sy);
@@ -31,6 +32,7 @@ void main() {
         }
         vec3 rel = world - eye.xyz;
         float side = rel.x * cy - rel.z * sy;
+        if(eye.w>0.5) side=-side;
         float ahead = rel.x * sy + rel.z * cy;
         float up = rel.y * cp - ahead * sp;
         float depth = ahead * cp + rel.y * sp;

@@ -48,7 +48,14 @@ impl Game {
         let drain=if self.lights {0.08+0.045*self.wagons.len() as f32} else {0.}
             +if self.spotlight_on {0.39} else {0.}+if self.channel>0 {0.09} else {0.};
         let charge=if self.generator {self.speed*0.115} else {0.};
-        self.battery=(self.battery+(charge-drain)*dt).clamp(0.,100.);
+        let active=self.wagons.contains(&Wagon::Power);
+        if active && self.generator && self.fuel>0. && self.road.reserve<99.99 {
+            let gain=(dt*2.).min(100.-self.road.reserve).min(self.fuel*40.);
+            self.fuel-=gain/40.;self.road.reserve+=gain;
+        }
+        let supply=if active {self.road.reserve.min(dt*3.).min((100.-self.battery).max(0.))}else{0.};
+        self.road.reserve-=supply;
+        self.battery=(self.battery+(charge-drain)*dt+supply).clamp(0.,100.);
         if !self.is_night() || self.lit() {
             for (&i,p) in &mut self.crops {if (i as usize)<self.wagons.len(){*p=(*p+dt).min(60.);}}
         }

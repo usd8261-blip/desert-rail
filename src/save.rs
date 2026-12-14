@@ -265,7 +265,7 @@ macro_rules! encode { ($game:expr, $bytes:expr; $($field:ident),+) => { $($game.
 macro_rules! decode { ($game:expr, $bytes:expr; $($field:ident),+) => { $($game.$field = Wire::read($bytes)?;)+ }; }
 
 impl Game {
-    fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         let mut bytes = HEADER.to_vec();
         save_fields!(encode, self, &mut bytes);
         self.dense_forks_through.write(&mut bytes);
@@ -277,6 +277,7 @@ impl Game {
         self.signal_site.write(&mut bytes);
         self.signal_stage.write(&mut bytes);
         encode!(self, &mut bytes; battery, lights, generator, paint, trim, channel, crops, pressure, school_seen, parked, closed, grit, sidings, reverse, powered, searched, radio_roll, secret_wait);
+        encode!(self.road,&mut bytes; charge,cells,reserve,order,quest,broken,shut,opened,cracked);
         checksum(&bytes).write(&mut bytes);
         bytes
     }
@@ -305,7 +306,7 @@ impl Game {
         self.x += station_shift.or(house_shift).or(train_shift).unwrap_or(0.0);
     }
 
-    fn decode(bytes: &[u8]) -> io::Result<Self> {
+    pub(super) fn decode(bytes: &[u8]) -> io::Result<Self> {
         if bytes.len() > MAX_BYTES { return Err(invalid()); }
         let (body, mut footer) = bytes.split_at_checked(bytes.len().saturating_sub(4)).ok_or_else(invalid)?;
         let legacy = body.starts_with(LEGACY_HEADER);
@@ -353,7 +354,12 @@ impl Game {
                 if !payload.is_empty() {
                     decode!(game,&mut payload; parked, closed, grit);
                     if !payload.is_empty(){decode!(game,&mut payload; sidings,reverse,powered,searched);
-                        if !payload.is_empty(){decode!(game,&mut payload; radio_roll,secret_wait);}
+                        if !payload.is_empty(){decode!(game,&mut payload; radio_roll,secret_wait);
+                            if !payload.is_empty(){decode!(game.road,&mut payload;charge,cells,reserve,order,quest,broken,shut,opened,cracked);
+                                let mut sorted=game.road.order.clone(); sorted.sort_unstable();
+                                if sorted!=[0,1,2,3,4,5,6] || !(0.0..=100.0).contains(&game.road.charge) || !(0.0..=100.0).contains(&game.road.reserve){return Err(invalid());}
+                                game.road.door=game.road.shut as u8 as f32;
+                            }}
                     }
                     else {game.sidings=(0..game.parked.len()).map(|i|game.coupler()-i as f64*super::WAGON_SPACING as f64).collect();}
                     if game.sidings.len()!=game.parked.len() || !(0.0..=1.0).contains(&game.grit){return Err(invalid());}
@@ -461,7 +467,7 @@ mod tests {
     fn journey_and_pre_journey_saves() {
         let mut game=Game::with_seed(11);
         let mut old=game.encode();
-        old.truncate(old.len()-4-4-2-3-4-4-1-12-13-12);
+        old.truncate(old.len()-4-4-2-3-4-4-1-12-13-12-31);
         checksum(&old).write(&mut old);
         assert_eq!(Game::decode(&old).unwrap().battery,85.);
         game.wagons.push(Wagon::Greenhouse);
@@ -476,7 +482,7 @@ mod tests {
         assert_eq!(saved.crops[&0],39.);
         assert!(saved.school_seen);
         let mut prior = game.encode();
-        prior.truncate(prior.len()-5-12-13-12);
+        prior.truncate(prior.len()-5-12-13-12-31);
         checksum(&prior).write(&mut prior);
         assert!(!Game::decode(&prior).unwrap().school_seen);
     }

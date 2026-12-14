@@ -98,9 +98,19 @@ void main() {
     vec3 color;
     float night = light_cycle.x;
     bool backdrop=sky>0.5 && sky<1.5;
+    if(graphics.w>0.5){
+        vec2 uv=gl_FragCoord.xy/(viewport.xy*2.0)-vec2(0.65,0.5);
+        vec3 studio=mix(vec3(0.055,0.08,0.09),vec3(0.19,0.25,0.26),exp(-5.0*dot(uv,uv)));
+        if(!backdrop)studio=pigment*(0.78+0.4*max(0.0,dot(normalize(normal),normalize(vec3(-0.5,0.6,-0.7)))));
+        pixel=vec4(display_color(studio),1.0);return;
+    }
     float snow_rate=weather.w*(0.39+0.61*sky_weather.x);
     float rain=sky_weather.x*(1.0-weather.w);
-    if (sky>7.9) {
+    if(sky>8.9){
+            if(hash(floor(gl_FragCoord.xy))<0.46) discard;
+            pixel=vec4(display_color(pigment*(0.67+0.25*sin(world.y*90.0+journey.w*5.0))),1.0);return;
+        }
+        if (sky>7.9) {
         vec2 p=vec2((pigment.x-0.5)*0.986*(pigment.z*2.0-1.0),pigment.y*1.14);
         float span=weather.w>0.5 ? 1.0 : rain;
         float angle=atan(p.x,max(p.y,0.001));
@@ -369,6 +379,11 @@ void main() {
         if (pit.x>=31.9 && pit.x<48.1 && pit.y<8.1 && world.y<0.0) {
             color=color*0.12+base*texture_origin.z*vec3(1.0,0.89,0.64)*(1.0-smoothstep(0.0,11.0,length(vec3(pit.x-40.,world.y,pit.y-3.))));
         }
+        if(texture_origin.w>0.5){
+            vec3 look=vec3(angles.x*angles.w,angles.z,angles.y*angles.w);
+            float light=smoothstep(0.898,0.986,dot(normalize(world-eye.xyz),look))*(1.0-smoothstep(2.0,33.0,distance_to_eye));
+            color+=base*vec3(1.05,0.92,0.7)*light;
+        }
         if (sky > 1.5) { color = max(color, pigment * mix(0.76, 0.98, night) * (1.0 - interior * 0.90)); }
         float low_dust = exp(-max(world.y, 0.0) * 0.16);
         float dust = 1.0 - exp(-distance_to_eye * (0.0038 + low_dust * 0.002 + weather.x * 0.05));
@@ -410,6 +425,10 @@ void main() {
         vec2 drift = vec2(uv.x * 11.0 + weather.y * 7.0, uv.y * 72.0 - uv.x * 12.0);
         float wind = graphics.x > 0.5 ? smoothstep(0.61, 0.88, noise(drift)) : 0.0;
         color = mix(color, mix(vec3(0.73, 0.52, 0.34), vec3(0.19, 0.16, 0.16), night), weather.x * (0.28 + wind * 0.22));
+    }
+    if(graphics.w<0.){
+        float luminance=dot(color,vec3(0.3,0.59,0.11));
+        color=vec3(1.7,0.54,0.42)*(luminance+0.08*hash(floor(gl_FragCoord.xy)+graphics.w))*(1.0-smoothstep(0.18,0.57,length(uv)));
     }
     color *= 1.0 - dot(uv, uv) * 0.28;
     color += (hash(gl_FragCoord.xy) - 0.5) * 0.012;

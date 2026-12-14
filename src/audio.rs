@@ -81,7 +81,7 @@ pub struct Audio {
     driver_voice: Option<(usize, usize)>,
     driver_cooldowns: [u32; 3],
     noise: u32,
-    rail: [f32;3], phase:f32, wind:f32, whistle:f32, echo:bool, secret_cursor:Option<usize>,
+    rail: [f32;3], phase:f32, wind:f32, shards:f32,foot:f32,whistle:f32, echo:bool, secret_cursor:Option<usize>,
 }
 
 impl Audio {
@@ -99,7 +99,7 @@ impl Audio {
         });
         Self { output, buffers: std::array::from_fn(|_| Buffer::new()), sample: 0,
             voices: [None; 3], recording_cursor: None, driver_clips,
-            driver_voice: None, driver_cooldowns: [0; 3], noise: 0x243f6a88, rail:[0.;3],phase:0.,wind:0.,whistle:3.,echo:false,secret_cursor:None }
+            driver_voice: None, driver_cooldowns: [0; 3], noise: 0x243f6a88, rail:[0.;3],phase:0.,wind:0.,shards:1.,foot:1.,whistle:3.,echo:false,secret_cursor:None }
     }
 
     pub fn play(&mut self, sound: Sound) { self.voices[sound as usize] = Some(0); }
@@ -147,6 +147,8 @@ impl Audio {
 
     pub fn stop_recording(&mut self) { self.recording_cursor = None; }
 
+    pub fn glass(&mut self){self.shards=0.;}
+    pub fn footfall(&mut self){self.foot=0.;}
     pub fn horn(&mut self,echo:bool) {self.whistle=0.;self.echo=echo;}
     pub fn rail_state(&mut self,speed:f32,wind:f32,bend:f32) {
         self.rail=[speed,wind,(bend*9.).min(1.)];
@@ -208,6 +210,19 @@ impl Audio {
                     let hit=self.phase.min((self.phase+10.2)%12.)/speed;
                     rail+=roll.sqrt()*((-hit*43.).exp()*(0.19*(hit*620.).sin()+noise*0.082)
                         +bend*0.029*(t*TAU*932.+(t*TAU*5.).sin()*4.).sin());
+                }
+                if self.shards<0.7{
+                    let t=self.shards;
+                    rail+=0.19*noise*(-24.*t).exp();
+                    for i in [0.,1.,2.,3.,4.]{
+                        let a=t-0.017*i*i;
+                        if a>=0.{rail+=0.046*(-21.*a).exp()*(TAU*(1820.+i*481.)*a).sin();}
+                    }
+                    self.shards+=1./RATE as f32;
+                }
+                if self.foot<0.32{
+                    rail+=(-self.foot*21.).exp()*(0.23*(self.foot*490.).sin()+0.09*noise);
+                    self.foot+=1./RATE as f32;
                 }
                 if self.whistle<2.8 {
                     rail+=horn_sample(self.whistle,self.echo);

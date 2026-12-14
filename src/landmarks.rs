@@ -47,6 +47,7 @@ fn landmarks(s:&mut Scene,g:&Game){
                 for x in [40.,58.] {for side in [-1.,1.]{
                     let c=z+side*12.;
                     let floors=match i{3=>1,4=>3,_=>if x==40.{6}else{9}};
+                    if i!=3 {tower(s,g,x,c,floors,i==4,p,side);continue;}
                     let h=floors as f32*3.;
                     let base=if i==3{-0.62}else{0.};
                     s.block([x,base,c],[12.,h,10.],match i{3=>[128,84,53],4=>[200,198,177],_=>cement});

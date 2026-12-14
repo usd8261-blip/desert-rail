@@ -171,7 +171,8 @@ fn main() {
         let mut audio = audio::Audio::new();
         let mut last = Instant::now();
         let mut narrating = None;
-        let mut previous_keys = [false; 28];
+        let mut crew:Option<game::crew::Crew>=None;
+        let mut previous_keys = [false; 37];
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
         let mut tunnel_signal = 0.0_f32;
@@ -180,6 +181,21 @@ fn main() {
         'running: loop {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, 1) != 0 {
                 if msg.id == 0x12 { break 'running; }
+                if msg.id==0x100 {
+                    if let Some(input)=ui.direct.as_mut(){
+                        let ch=match msg.w{
+                            48..=57=>Some(msg.w as u8 as char),
+                            96..=105=>Some((msg.w as u8-96+b'0') as char),
+                            190|110|191|188=>Some('.'),
+                            32|9 if ui.page==Page::Title && !input.contains(' ')=>Some(' '),
+                            8=>{input.pop();None},
+                            46=>{input.clear();None},
+                            _=>None,
+                        };
+                        if let Some(c)=ch.filter(|_|input.len()<22){input.push(c);}
+                        if msg.w!=13{ui.vpn_error.clear();}
+                    }
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -189,9 +205,83 @@ fn main() {
             let focused = GetForegroundWindow() == window;
             let key = |k| focused && GetAsyncKeyState(k) < 0;
             let direction = |positive, negative| i32::from(key(positive)) as f32 - i32::from(key(negative)) as f32;
-            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87), key(82), key(67), key(76), key(71), key(80), key(79), key(77), key(66), key(70), key(72), key(38), key(40), key(37), key(39),key(86),key(81)];
+            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87), key(82), key(67), key(76), key(71), key(80), key(79), key(77), key(66), key(70), key(72), key(38), key(40), key(37), key(39),key(86),key(81),key(73),key(9),key(74),key(75),key(85),key(117),key(118),key(119),key(120)];
             let pressed = |index: usize| keys[index] && !previous_keys[index];
             let cutscene = ui.village_scene.is_some();
+            if pressed(36) && !cutscene && matches!(ui.page,Page::Title|Page::Playing){
+                if let Some(c)=&crew{
+                    if !c.guest{
+                        if ui.room.is_empty(){ui.room=c.room();}else{ui.room.clear();}
+                    }
+                }else if ui.direct.is_none(){
+                    ui.direct=Some(String::new());
+                    ui.vpn_error.clear();
+                }
+            }
+            if let Some(input)=&ui.direct{
+                mouse.release();
+                if pressed(0){ui.direct=None;}
+                else if pressed(10){
+                    let guest=ui.page==Page::Title;
+                    match game::crew::Crew::direct(guest,input){
+                        Ok(c)=>{
+                            if guest{
+                                game=Game::new();
+                                ui.status="Подключение по IP… Esc — отмена".into();
+                            }else{ui.room=c.room();}
+                            crew=Some(c);
+                            ui.direct=None;
+                        }
+                        Err(e)=>ui.vpn_error=e.into()
+                    }
+                }
+                previous_keys=keys;
+                GetClientRect(window,&mut rect);
+                if renderer.draw(rect.right as u32,rect.bottom as u32,&game,&ui).is_err(){break;}
+                thread::sleep(Duration::from_millis(12));
+                continue;
+            }
+            if pressed(34) && ui.page==Page::Title && crew.is_none(){
+                match game::crew::Crew::new(true){
+                    Ok(c)=>{crew=Some(c);game=Game::new();ui.status="Поиск рейса в локальной сети… Esc — отмена".into();}
+                    Err(_)=>ui.status="Сеть недоступна".into()
+                }
+            }
+            if crew.as_ref().is_some_and(|c|c.guest){
+                let c=crew.as_mut().unwrap();
+                GetClientRect(window,&mut rect);
+                let panel=game.road.panel;
+                if c.connected() && (pressed(28)||pressed(29)||(pressed(0)&&panel!=0)){
+                    let next=if pressed(28){1}else if pressed(29){2}else{0};
+                    game.road.panel=if panel==next{0}else{next};game.road.drag=None;
+                }
+                let browse=game.road.panel!=0 || panel!=0;
+                if game.road.panel==1{
+                    GetCursorPos(&mut ui.mouse);ScreenToClient(window,&mut ui.mouse);
+                    game.road.bag_input(rect.right,rect.bottom,ui.mouse.x,ui.mouse.y,keys[1],pressed(1));
+                }
+                if pressed(30)||pressed(31){game.lamp_key(pressed(31));}
+                mouse.update(window,&rect,focused && c.connected() && !browse,&mut game);
+                let event=if browse{0}else if pressed(2) && (game.aboard || ((game.z-game.train).abs()<6. && (game.x-game.train_x()).abs()<6.)){5}
+                    else if pressed(2){1}else if pressed(27){2}else if pressed(1){3}else if pressed(20){4}else if pressed(3){6}else if pressed(12){7}else{0};
+                let active=c.client(&mut game,dt,direction(87,83),direction(68,65),event);
+                if !active || (!browse && pressed(0))||pressed(35){
+                    crew=None;game=Game::new();ui.open(Page::Title,&game);ui.status=if !active{"Нет ответа. Проверьте сеть, IP и код рейса".into()}else{"Сеанс завершён".into()};
+                }else if c.connected(){ui.page=Page::Playing;}
+                previous_keys=keys;
+                audio.rail_state(game.speed,game.storm(),0.);
+                audio.pump(ui.settings,0,game.rain(),game.storm_clock);
+                if renderer.draw(rect.right as u32,rect.bottom as u32,&game,&ui).is_err(){break;}
+                thread::sleep(Duration::from_millis(12));continue;
+            }
+            if pressed(33) && ui.page==Page::Playing && crew.is_none(){
+                match game::crew::Crew::new(false){
+                    Ok(c)=>{crew=Some(c);game.message("Рейс открыт в локальной сети · F8 закрыть");}
+                    Err(_)=>game.message("Порт 38572 занят")
+                }
+            }
+            if pressed(35)||ui.page==Page::Title {ui.room.clear();crew=None;game.road.net=0;game.road.peers.clear();}
+            if let Some(c)=&mut crew{c.host(&mut game,dt);}
             if let Some(time) = ui.village_scene.as_mut() {
                 *time += dt;
                 if *time >= story::ARRIVAL_LENGTH || pressed(0) || pressed(10) {
@@ -200,8 +290,21 @@ fn main() {
                     suppress_fire = true;
                 }
             }
+            let panel=game.road.panel;
+            if focused && ui.page==Page::Playing && !cutscene && game.yard.is_none() && game.furniture_edit.is_none(){
+                if pressed(28) || pressed(29) || (pressed(0) && panel!=0) {
+                    let next=if pressed(28){1}else if pressed(29){2}else{0};
+                    game.road.panel=if panel==next {0}else{next};game.road.drag=None;suppress_fire=true;
+                }
+                if game.road.panel==1 {
+                    GetClientRect(window,&mut rect);
+                    GetCursorPos(&mut ui.mouse);ScreenToClient(window,&mut ui.mouse);
+                    game.road.bag_input(rect.right,rect.bottom,ui.mouse.x,ui.mouse.y,keys[1],pressed(1));
+                }
+            }
+            let browsing=panel!=0 || game.road.panel!=0;
             let managing=game.yard.is_some();
-            if focused && ui.page==Page::Playing && !cutscene && game.furniture_edit.is_none() {
+            if !browsing && focused && ui.page==Page::Playing && !cutscene && game.furniture_edit.is_none() {
                 if managing {
                     for k in [0,19,10,22,23,24,25] {
                         if pressed(k) {game.yard_key(k);break;}
@@ -209,7 +312,7 @@ fn main() {
                     if game.yard.is_none() {ui.save(&game,&slot,false);}
                 } else if pressed(19) { game.yard_key(19); }
             }
-            let was_playing = ui.page == Page::Playing && !cutscene && !managing && game.yard.is_none();
+            let was_playing = !browsing && ui.page == Page::Playing && !cutscene && !managing && game.yard.is_none();
             if focused && ui.page == Page::Intro {
                 if pressed(3) {
                     ui.intro_elapsed=ui::next_cue(ui.intro_elapsed);
@@ -242,7 +345,7 @@ fn main() {
                 }
             }
 
-            mouse.update(window, &rect, focused && ui.page == Page::Playing && !cutscene && game.yard.is_none(), &mut game);
+            mouse.update(window, &rect, !browsing && focused && ui.page == Page::Playing && !cutscene && game.yard.is_none(), &mut game);
             if focused && editing && game.furniture_edit.is_some() {
                 game.notice_time -= dt;
                 let aiming = game.aim_furniture(pressed(12));
@@ -286,6 +389,9 @@ fn main() {
                     }
                     game.explore();
                 }
+                if pressed(30)||pressed(31){game.lamp_key(pressed(31));}
+                if pressed(32) && game.aboard {game.road.opened=!game.road.opened;}
+                if pressed(12) && !game.aboard {game.elevator(-1.);}
                 if pressed(20) { game.toggle_door(); }
                 if pressed(21) && game.aboard {
                     audio.horn(game.tunnel_near(game.train,0.).is_some());
@@ -296,9 +402,9 @@ fn main() {
                 if game.resting && (forward != 0.0 || strafe != 0.0 || keys[1] || keys[3]) {
                     game.toggle_rest();
                 }
-                game.update(dt, forward, strafe);
+                if game.road.dream>0. {game.road.dream=(game.road.dream-dt).max(0.);}else{game.update(dt, forward, strafe);}
                 for _ in 0..7 {
-                    if !game.resting { break; }
+                    if !game.resting || game.road.dream>0. { break; }
                     game.update(dt, 0.0, 0.0);
                 }
                 game.work(dt, keys[2]);
@@ -370,7 +476,10 @@ fn main() {
             if let Some(line) = game.driver_line.take() { audio.play_driver(line); }
             let playing = ui.page==Page::Playing;
             let radio=if !playing { 3 } else if game.battery>0. && game.aboard { game.channel } else { 0 };
-            let running=playing && focused && game.yard.is_none();
+            if game.road.thud {game.road.thud=false;audio.footfall();}
+            if game.road.clink {game.road.clink=false;audio.glass();}
+            if game.road.whistle {game.road.whistle=false;audio.horn(true);}
+            let running=playing && focused && !browsing && game.yard.is_none();
             audio.rail_state(if running {game.speed} else {0.},if running {0.12+game.storm()} else {0.},
                 (game.track_yaw(game.train+6.)-game.track_yaw(game.train-6.)).abs());
             audio.pump(ui.settings,radio,if running && game.biome(if game.aboard {game.train}else{game.z})!=4 {game.rain()} else {0.},game.storm_clock);

@@ -116,8 +116,11 @@ fn chamfered_box(eye: Vertex, [x,y,z]: Vertex, [w,h,d]: Vertex,
 
 impl Scene {
     pub(crate) fn new(game: &Game, w: u32, h: u32, vertices: Vec<DrawVertex>) -> Self {
-        let (sin, cos) = game.yaw.sin_cos();
-        let (pitch_sin, pitch_cos) = game.pitch.sin_cos();
+        let blend=(game.road.board/0.94).clamp(0.,1.);
+        let blend=blend*blend*(3.-2.*blend);
+        let start=game.road.start;
+        let (sin, cos) = (game.yaw+(start[3]-game.yaw)*blend).sin_cos();
+        let (pitch_sin, pitch_cos) = (game.pitch+(start[4]-game.pitch)*blend).sin_cos();
         let eye = if let Some(eye) = game.edit_camera() { eye } else if game.aboard && game.cab {
             let (s,c)=game.track_yaw(game.train).sin_cos();
             [game.train_x()+1.08*c-2.37*s,3.22,game.train-2.37*c-1.08*s]
@@ -136,7 +139,12 @@ impl Scene {
             [game.x, game.eye_height(), game.z]
         };
         Self {
-            eye, angles: [sin, cos, pitch_sin, pitch_cos],
+            eye: if blend>0. && game.aboard{
+                let (s,c)=game.track_yaw(game.train).sin_cos();
+                let seat=[game.train_x()+1.08*c-2.37*s,3.22,game.train-2.37*c-1.08*s];
+                let t=(blend*1.6).min(1.);let end=(1.-blend*2.7).max(0.);
+                std::array::from_fn(|i|seat[i]+(start[i]-seat[i])*t+(eye[i]-seat[i])*end+if i==1{0.12*(t*3.14).sin()}else{0.})
+            }else{eye}, angles: [sin, cos, pitch_sin, pitch_cos],
             focal: (h as f32 * 0.83).min(w as f32 * 0.95),
             track_transform: None, furniture_transform: None, emissive: false, vertices, panes:Vec::new(),
         }
@@ -783,9 +791,11 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
     journey_scenery(scene,game);
     wayside(scene,game);
     landmarks(scene,game);
+    road_world(scene,game);
     if !game.aboard && !game.dead() && game.furniture_edit.is_none() { draw_weapon(scene, game); }
 }
 
+include!("road_art.rs");
 include!("journey_render.rs");
 include!("rail_details.rs");
 fn draw_gangway(scene:&mut Scene,length:f32,first:bool) {
@@ -828,6 +838,7 @@ fn draw_locomotive(scene: &mut Scene, game:&Game) {
     let z = 0.0;
     let teal = livery(game.paint,[27,86,82]);
     cab_panel(scene,game);
+    cab_changes(scene,game);
     windscreen(scene,game);
     let brass = [193,134,64];
     let iron = [44,48,50];
@@ -1248,7 +1259,7 @@ fn wagon_chassis(scene: &mut Scene, kind: Wagon, trim: Color) {
 fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool, paint:u8) {
     let detail = scene.eye[2].abs()<36.;
     let trim = match kind {
-        Wagon::Greenhouse=>[80,130,77],
+        Wagon::Power=>[210,168,75],Wagon::Greenhouse=>[80,130,77],
         Wagon::Water => [100,166,171], Wagon::Workshop => [196,118,54],
         Wagon::Cargo => [157,70,42], Wagon::Shelter => [204,171,107],
         Wagon::Spotlight => [178,167,122], Wagon::Flatbed => [136,86,59],
@@ -1256,7 +1267,7 @@ fn draw_wagon(scene: &mut Scene, kind: Wagon, lamp_on: bool, paint:u8) {
     let trim=livery(paint,trim);
     wagon_chassis(scene,kind,trim);
     match kind {
-        Wagon::Greenhouse => {},
+        Wagon::Power=>generator_model(scene),Wagon::Greenhouse => {},
         Wagon::Flatbed => {
             for s in [-1.,1.] {
                 for i in -3..=3 {
@@ -1654,6 +1665,21 @@ fn model_geometry_is_finite() {
 }
 
 pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
+    if let Some(value)=&menu.direct{
+        let guest=menu.page==Page::Title;
+        let (x,y)=(w/2-260,h/2-112);
+        rect(dc,x,y,520,224,INK);
+        rect(dc,x,y,520,3,GOLD);
+        label(dc,x+22,y+17,25,GOLD,if guest{"Войти в рейс по IP"}else{"Открыть рейс по IP"});
+        label(dc,x+22,y+56,17,[207,223,215],if guest{"IPv4 ведущего и код через пробел"}else{"Ваш IPv4 в Radmin VPN или другой виртуальной сети"});
+        rect(dc,x+22,y+86,476,44,[41,59,61]);
+        label(dc,x+33,y+94,23,[241,236,215],&format!("{value}_"));
+        if menu.vpn_error.is_empty(){
+            label(dc,x+22,y+143,16,[159,194,183],if guest{"Пример   26.12.34.56 123456"}else{"Код появится после запуска. Играйте с друзьями."});
+        }else{label(dc,x+22,y+143,16,[255,146,117],&menu.vpn_error);}
+        label(dc,x+22,y+184,16,GOLD,"Enter   подтвердить       Del   очистить       Esc   назад");
+        return;
+    }
     if menu.village_scene.is_some() {
         rect(dc, 0, 0, w, 45, INK);
         rect(dc, 0, h - 95, w, 95, INK);
@@ -1663,9 +1689,16 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     }
     if menu.page != Page::Playing {
         ui::draw(dc, w, h, game, menu);
+        if menu.page==Page::Title {label(dc,16,h-25,14,GOLD,"F7  Поиск в LAN     F9  Войти по IP / VPN");}
+        if menu.page==Page::Pause && game.road.net==0 {label(dc,16,h-25,14,GOLD,"В игре   F6  Открыть LAN     F9  Открыть по IP / VPN");}
         return;
     }
 
+    if road_hud(dc,w,h,game){return;}
+    if !menu.room.is_empty(){
+        rect(dc,w/2-178,80,356,28,INK);
+        label(dc,w/2-170,85,15,GOLD,&menu.room);
+    }
     if let Some(i)=game.yard { yard_panel(dc,w,h,game,i); return; }
     if let Some(i)=game.door_near(){
         rect(dc,16,218,191,26,INK);
@@ -1835,6 +1868,7 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         Some(Action::Craft) => "E — открыть чертежи верстака",
         Some(Action::PlaceFurniture(_)) => "E — обставить вагон",
         Some(Action::FindFurniture(_, _)) => "E — забрать мебель",
+        Some(Action::WagonService(Wagon::Power)) => "E — переключить генератор",
         Some(Action::WagonService(Wagon::Greenhouse)) => "E — посеять за 1 воду / проверить рост / собрать",
         Some(Action::WagonService(Wagon::Water)) => "E — наполнить флягу из цистерны",
         Some(Action::WagonService(Wagon::Workshop)) => "E — отремонтировать поезд за 2 металлолома",
