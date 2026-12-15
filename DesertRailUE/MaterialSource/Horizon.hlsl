@@ -1,0 +1,14 @@
+float3 ray=-Parameters.CameraVector;
+float h=saturate(ray.z);
+float2 uv=ray.xy/(h+.22);
+float clouds=rn.cloud(uv*float2(1.7,3.8)+Timers.x*.006);
+float3 day=lerp(float3(1.55,1.05,.64),float3(.085,.29,.58),pow(h,.47));
+day=lerp(day,float3(1.8,1.7,1.62),smoothstep(.48,.74,clouds)*Features.x);
+float s=saturate(dot(ray,SunRay.xyz));
+day+=float3(1,.75,.49)*(pow(s,35.)*1.3+smoothstep(.9994,.9997,s)*18.);
+float moon=smoothstep(.9993,.9996,dot(ray,normalize(float3(.91,.31,.26))));
+float3 night=lerp(float3(.031,.055,.091),float3(.002,.006,.02),sqrt(h));
+float2 star=float2(atan2(ray.y,ray.x),h)*90.;
+night+=step(.974,rn.hash(floor(star)))*(1.-smoothstep(.01,.13,length(frac(star)-.5)))*.46;
+night+=moon*lerp(float3(.6,.78,1.),float3(1.,.04,.02),Lamps.z);
+return lerp(day,night,Timers.y)*(1.-.6*Climate.x)+LocalFX.x;

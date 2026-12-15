@@ -1,0 +1,17 @@
+float2 xy=GetWorldPosition(Parameters).yx*.01;
+bool flood=xy.x>15.;
+float2 p=flood?float2(xy.x-45.,frac((xy.y+Geo.x-1696.+1140.)/2280.)*2280.-1140.):xy-Lake.xy;
+float2 q=p/(flood?float2(25.,27.):float2(13.,12.));
+float theta=atan2(q.y,q.x+.00001);
+float radius=length(q)/(1.+.035*sin(5.*theta)+.018*cos(9.*theta));
+float depth=flood?.62*smoothstep(0.,.25,1.-radius):3.9*saturate(1.-radius*radius);
+float t=Timers.x;
+float2 bed=p+sin(.95*p.yx+t*.8)*.16;
+float pattern=rn.noise(bed*1.4+t*.32)+rn.noise(bed*2.1-t*.38);
+float caustic=pow(saturate(1.-abs(pattern-1.)),13.);
+float3 bottom=float3(.43,.29,.12)*(.76+.33*rn.noise(bed*9.)+.36*caustic*Features.x);
+float3 water=lerp(float3(.006,.084,.085),bottom,exp(-depth*float3(1.4,.74,.6)));
+if(flood)water=lerp(float3(.16,.095,.044),float3(.015,.058,.048),depth*1.6)*(.72+.35*rn.noise(bed*3.));
+float surf=1.-smoothstep(0.,.31,depth+.07*sin(t*2.4+theta*14.));
+water=lerp(water,float3(.67,.62,.47),surf*rn.noise(p*6.+t*.45)*(flood?.1:.58));
+return float4(water,lerp(.54,.075+.065*Climate.x,Features.z));

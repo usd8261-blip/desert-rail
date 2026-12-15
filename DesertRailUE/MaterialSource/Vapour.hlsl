@@ -1,0 +1,1 @@
+return float4(Pigment.rgb*Pigment.rgb*(1.-Timers.y*.8),Tags.x>8.?.46:.26*saturate(6.-Tags.x));

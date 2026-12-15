@@ -1,6 +1,8 @@
 # Пыльный перегон
 
-**[Скачать 1.5.2 для Windows x64](https://github.com/usd8261-blip/desert-rail/releases/download/v1.5.2/desert-rail-v1.5.2-windows-x64.zip)** · [Что нового](https://github.com/usd8261-blip/desert-rail/releases/tag/v1.5.2) · [Управление](docs/road-controls.txt) · [Сообщить об ошибке](https://github.com/usd8261-blip/desert-rail/issues)
+**[Скачать тестовую версию UE4 · Windows x64 · 143 МБ](https://github.com/usd8261-blip/desert-rail/releases/download/v2.0.0-ue4.1/DesertRail-UE4-Win64.zip)** · [Описание теста](https://github.com/usd8261-blip/desert-rail/releases/tag/v2.0.0-ue4.1)
+
+**[Скачать стабильную 1.5.2 для Windows x64](https://github.com/usd8261-blip/desert-rail/releases/download/v1.5.2/desert-rail-v1.5.2-windows-x64.zip)** · [Что нового](https://github.com/usd8261-blip/desert-rail/releases/tag/v1.5.2) · [Управление](docs/road-controls.txt) · [Сообщить об ошибке](https://github.com/usd8261-blip/desert-rail/issues)
 
 ![Паровоз выходит из снежного перевала](docs/screenshots/pass.jpg)
 
@@ -10,7 +12,17 @@
 
 Связь оборвалась. Пока Коля был в рейсе, в Северной началась эпидемия. Дома остались Лида и их сын Мишка. В первой главе **«Последний сигнал»** предстоит добраться до деревни и выяснить, что случилось в школе на площади.
 
-## Где играть
+## Тестовая версия на Unreal Engine 4.27.2
+
+![Утренний рейс в тумане на Unreal Engine 4](DesertRailUE/Preview.png)
+
+**Как запустить.** Распакуй весь ZIP в отдельную папку и открой **`DesertRail.exe`** рядом с папками `Engine` и `DesertRail`. Нужны Windows x64 и поддержка DirectX 11. Устанавливать редактор Unreal не нужно.
+
+**Как продолжить рейс.** При первом запуске тестовая версия скопирует настройки и до пяти доступных сохранений из `%LOCALAPPDATA%\DesertRail` в `%LOCALAPPDATA%\DesertRailUE`. Дальше прогресс хранится раздельно. Можно вернуться к 1.5.2 и продолжить с прежнего места.
+
+**Что проверяем.** В тестовой сборке уже проверены запуск, управление поездом, камера в кабине, выход на землю, рюкзак и пауза. Полный сюжет и кооператив с голосовой связью на нескольких ПК ещё предстоит проверить. Если заметишь ошибку, [опиши её](https://github.com/usd8261-blip/desert-rail/issues/new) и укажи версию игры, видеокарту, расстояние на маршруте и действия перед сбоем.
+
+## Стабильная версия 1.5.2
 
 | | Поддержка |
 | --- | --- |
@@ -57,7 +69,9 @@
 
 ## На чём сделана игра
 
-Основной язык — **Rust, редакция 2024**. Игровая логика и отрисовка написаны специально для «Пыльного перегона». Готовый игровой движок не используется.
+В [тестовом проекте UE4](DesertRailUE/) код на [C++](DesertRailUE/Source/DesertRail) отвечает за ввод, камеру, освещение и вывод сцены через DirectX 11. [Материалы и шейдеры](DesertRailUE/MaterialSource) рисуют поверхность земли, воду и небо. Модуль [RailCore на Rust](DesertRailUE/RailCore/src) отвечает за игровой мир, сюжет, сетевую игру, звук и сохранения.
+
+### Технологии стабильной версии 1.5.2
 
 | Технология | Где и как используется |
 | --- | --- |

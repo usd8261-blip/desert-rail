@@ -1,0 +1,10 @@
+float3 world=GetWorldPosition(Parameters).yzx*.01;
+world.y-=120.;
+float3 pigment=pow(saturate(Pigment.rgb),2.2);
+float depth=min(world.z-Bore.x,Bore.y-world.z);
+float tunnel=step(.01,Bore.z)*(1.-smoothstep(Bore.z,Bore.z+.6,abs(world.x)))*smoothstep(0.,16.,depth)*step(world.y,7.);
+float glow=abs(Tags.x-2.)<.1?1.32:0.;
+if(Tags.x< -2.5) glow+=Lamps.x*smoothstep(.9,1.3,world.y)*.31;
+if(abs(Tags.x-7.)<.1) return 0.;
+float ambient=lerp(.073,.028,Timers.y)*(1.-.94*tunnel);
+return pigment*(glow+ambient)*(1.+LocalFX.x);
