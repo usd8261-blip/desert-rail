@@ -59,6 +59,7 @@ impl Row {
         let (_,kind,center)=game.site(z);
         if (index-2230+2280).rem_euclid(4560).abs_diff(2280)<28 {clear[1]=52.;}
         if (center-z).abs()<44. {clear[1]=80.;}
+        if kind==0 && (center-z).abs()<74.{clear[1]=122.;}
         let pit=if kind==2 {(center-z).abs()}else{100.};
         Self { z,index,rock,scrub,seed,clear,gorge_end,pit }
     }

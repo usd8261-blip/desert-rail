@@ -107,10 +107,10 @@ fn garden_model(scene:&mut Scene,crop:Option<f32>) {
     }
 }
 
-fn journey_scenery(scene:&mut Scene,game:&Game) {
+fn journey_scenery(scene:&mut Scene,game:&Game,distance:f32) {
     let at=scene.eye[2];
     let bridge=game.bridge(at);
-    if (bridge-at).abs()<310. {
+    if (bridge-at).abs()<distance+50. {
         scene.block([0.,-0.53,bridge],[10.35,0.54,96.],[67,66,61]);
         scene.flat(0.,-51.,bridge,176.,97.,[49,67,70]);
         for s in [-1.,1.] {

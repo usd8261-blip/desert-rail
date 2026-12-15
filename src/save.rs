@@ -35,6 +35,22 @@ pub struct Slot {
 }
 
 impl Slot {
+    pub const COUNT:usize=5;
+
+    // Keep the original file for slot 1 and a distinct temporary path per slot.
+    pub fn numbered(&self,index:usize)->Self{
+        assert!(index<Self::COUNT);
+        let mut file=self.file.clone();
+        if index>0 && let Some(path)=file.as_mut(){
+            path.set_extension(format!("{}.sav",index+1));
+        }
+        Self{file}
+    }
+
+    pub fn modified(&self)->Option<std::time::SystemTime>{
+        self.file.as_ref()?.metadata().ok()?.modified().ok()
+    }
+
     pub(crate) fn settings_path(&self) -> Option<PathBuf> {
         self.file.as_ref().map(|file| file.with_extension("settings"))
     }
@@ -278,6 +294,7 @@ impl Game {
         self.signal_stage.write(&mut bytes);
         encode!(self, &mut bytes; battery, lights, generator, paint, trim, channel, crops, pressure, school_seen, parked, closed, grit, sidings, reverse, powered, searched, radio_roll, secret_wait);
         encode!(self.road,&mut bytes; charge,cells,reserve,order,quest,broken,shut,opened,cracked);
+        encode!(self.road.field,&mut bytes; boards,mods,motor,fire,burn,cook,hole,car,wildfire,grove,mud,snow,packs,loose);
         checksum(&bytes).write(&mut bytes);
         bytes
     }
@@ -358,6 +375,11 @@ impl Game {
                             if !payload.is_empty(){decode!(game.road,&mut payload;charge,cells,reserve,order,quest,broken,shut,opened,cracked);
                                 let mut sorted=game.road.order.clone(); sorted.sort_unstable();
                                 if sorted!=[0,1,2,3,4,5,6] || !(0.0..=100.0).contains(&game.road.charge) || !(0.0..=100.0).contains(&game.road.reserve){return Err(invalid());}
+                                if !payload.is_empty(){
+                                    decode!(game.road.field,&mut payload;boards,mods,motor,fire,burn,cook,hole,car,wildfire,grove,mud,snow,packs,loose);
+                                    if game.road.field.loose.values().any(|items|items.len()>8 || items.iter().any(|(id,_)|*id>6)){return Err(invalid());}
+                                    if game.road.field.packs.iter().any(|(id,v)|*id>8 || v.len()!=11 || v[7]>100 || v[9]>100 || v[10]>100) || game.road.field.motor>3 || game.road.field.mods.values().any(|m|*m>3){return Err(invalid());}
+                                }
                                 game.road.door=game.road.shut as u8 as f32;
                             }}
                     }
@@ -464,10 +486,23 @@ mod tests {
     }
 
     #[test]
+    fn v14_and_field_saves(){
+        let mut g=Game::with_seed(7);
+        let mut bytes=g.encode();
+        bytes.truncate(bytes.len()-48-4);
+        checksum(&bytes).write(&mut bytes);
+        assert_eq!(Game::decode(&bytes).unwrap().road.field.motor,0);
+        g.road.field.motor=2;g.road.field.mods.insert(0,3);
+        g.road.field.car=Some((22.,144.));
+        let v=Game::decode(&g.encode()).unwrap();
+        assert_eq!(v.road.field.motor,2);assert_eq!(v.road.field.mods[&0],3);
+        assert_eq!(v.road.field.car,Some((22.,144.)));
+    }
+    #[test]
     fn journey_and_pre_journey_saves() {
         let mut game=Game::with_seed(11);
         let mut old=game.encode();
-        old.truncate(old.len()-4-4-2-3-4-4-1-12-13-12-31);
+        old.truncate(old.len()-4-4-2-3-4-4-1-12-13-12-31-48);
         checksum(&old).write(&mut old);
         assert_eq!(Game::decode(&old).unwrap().battery,85.);
         game.wagons.push(Wagon::Greenhouse);
@@ -482,7 +517,7 @@ mod tests {
         assert_eq!(saved.crops[&0],39.);
         assert!(saved.school_seen);
         let mut prior = game.encode();
-        prior.truncate(prior.len()-5-12-13-12-31);
+        prior.truncate(prior.len()-5-12-13-12-31-48);
         checksum(&prior).write(&mut prior);
         assert!(!Game::decode(&prior).unwrap().school_seen);
     }
@@ -495,6 +530,7 @@ mod tests {
         game.route_choices.insert(1, Route::Depot);
         let mut bytes = DENSE_HEADER.to_vec();
         save_fields!(encode, game, &mut bytes);
+
         checksum(&bytes).write(&mut bytes);
         let loaded = Game::decode(&bytes).unwrap();
         assert_eq!(loaded.train_x(), active.track_x(game.train, Route::Depot));
@@ -512,6 +548,7 @@ mod tests {
         game.aboard = false;
         let mut bytes = LEGACY_HEADER.to_vec();
         save_fields!(encode, game, &mut bytes);
+
         checksum(&bytes).write(&mut bytes);
         let restored = Game::decode(&bytes).unwrap();
         assert_eq!(restored.train, 280.0);

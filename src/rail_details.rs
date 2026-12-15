@@ -58,7 +58,7 @@ fn car_details(s:&mut Scene,g:&Game,w:Wagon,index:u32) {
     }
 }
 
-fn yard_panel(dc:Handle,w:i32,h:i32,g:&Game,i:usize) {
+fn yard_panel(dc:Handle,w:i32,h:i32,g:&Game,i:usize,cfg:&crate::settings::Settings) {
     let width=(w-30).clamp(280,550);
     let x=(w-width)/2;
     let n=g.wagons.len();
@@ -67,20 +67,20 @@ fn yard_panel(dc:Handle,w:i32,h:i32,g:&Game,i:usize) {
     let first=i.saturating_sub(rows/2).min(count.saturating_sub(rows));
     let height=154+35*rows.min(count) as i32;
     let y=(h-height)/2;
-    rect(dc,x,y,width,height,INK);
-    rect(dc,x,y,width,3,GOLD);
+    rect(dc,0,0,w,h,[7,14,21]);
+    tile(dc,x,y,width,height,16,[19,29,39]);
     label(dc,x+16,y+12,21,WHITE,"Управление составом");
     label(dc,x+16,y+42,14,GOLD,&format!("В составе {n}   ·   На пути {}   ·   ↑ ↓ выбрать",g.parked.len()));
     for (j,wagon) in g.wagons.iter().chain(&g.parked).enumerate().skip(first).take(rows) {
         let top=y+69+(j-first) as i32*35;
         let pos=if j<n {format!("{:02}",j+1)} else {format!("{:.1} м",(g.coupler()-g.sidings[j-n]).abs())};
-        if i==j { rect(dc,x+12,top,width-24,32,[55,78,76]); }
+        if i==j { tile(dc,x+12,top,width-24,32,8,RAISED);tile(dc,x+12,top+6,4,20,2,GOLD); }
         label(dc,x+23,top+5,16,if i==j {GOLD}else{WHITE},&format!("{pos}    {}",wagon.label()));
     }
     let bottom=y+height;
     label(dc,x+16,bottom-80,14,GOLD,if i<n {"← →  Переставить     Enter  Отцепить"} else {"Enter  Прицепить в хвост"});
-    label(dc,x+16,bottom-55,14,WHITE,"B / Esc  Закрыть и сохранить");
-    label(dc,x+16,bottom-30,14,[234,151,121],&g.notice);
+    label(dc,x+16,bottom-55,14,WHITE,&cfg.hint("B / Esc  Закрыть и сохранить"));
+    fit(dc,x+16,bottom-30,width-32,14,[234,151,121],&g.notice);
 }
 
 fn wayside(s:&mut Scene,g:&Game) {

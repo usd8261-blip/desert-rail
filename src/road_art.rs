@@ -41,7 +41,7 @@ fn cab_changes(s:&mut Scene,g:&Game){
 fn tower(s:&mut Scene,g:&Game,x:f32,z:f32,n:i32,hospital:bool,p:i64,side:f32){
     let wall=if hospital{[197,202,180]}else if x==40.{[166,137,108]}else{[141,138,124]};
     let accent=if hospital{[56,121,117]}else{BROWN};
-    let id=p*1000+(x>40.) as i64*100+(side>0.) as i64*10;
+    let id=g.city_block(x,z).map_or(p*1000+(x>40.) as i64*100+(side>0.) as i64*10,|t|t.id);
     let near=(s.eye[0]-x).hypot(s.eye[2]-z)<24.;
     for i in 0..n{
         let y=3.*i as f32;
@@ -122,9 +122,18 @@ fn traveler(s:&mut Scene,x:f32,y:f32,z:f32,coat:Color){
     s.block([x,y+1.51,z],[0.32,0.35,0.32],[189,134,91]);
     s.block([x,y+1.81,z],[0.4,0.13,0.41],IRON);
 }
+include!("field_art.rs");
 fn road_world(s:&mut Scene,g:&Game){
+    field_world(s,g);
     let r=&g.road;
-    for [x,y,z,_] in &r.peers{traveler(s,*x,*y,*z,[74,144,157]);}
+    for (i,&[x,y,z,_]) in r.peers.iter().enumerate(){
+        let id=r.field.ids.get(i).copied().unwrap_or(0);
+        let coat=[[74,144,157],[169,78,42],[99,135,69],[82,79,132],[181,152,59],[125,57,79],[41,98,143],[139,121,92],[70,77,80]][(id&15).min(8) as usize];
+        if down(g,id){s.block([x,y,z],[0.59,0.43,1.66],coat);continue;}
+        traveler(s,x,y,z,coat);
+        if g.biome(z)==4 || r.field.snow>0.4{s.block([x,y+1.93,z],[0.41,0.07,0.4],[211,226,228]);s.block([x,y+1.46,z],[0.71,0.08,0.34],[220,229,226]);}
+        if r.field.mud>0.2 || g.rain()>0.4{for a in [-0.13,0.13]{s.block([x+a,y+0.07,z],[0.19,0.31,0.25],[101,73,53]);}}
+    }
     for &[x,y,z,..] in &r.shards{s.face(&[[x,y,z],[x+0.075,y+0.03,z],[x+0.03,y,z+0.11]],[178,226,228]);}
     let (_,i,c)=g.site(s.eye[2]);
     if i==1 && (s.eye[2]-c).abs()<98.{traveler(s,31.,0.,c,[143,95,47]);}

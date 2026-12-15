@@ -40,13 +40,16 @@ fn draw_prologue(dc:Handle,w:i32,h:i32,t:f32){
     let idx=CUES.partition_point(|c|c.0<=t).saturating_sub(1);
     let (_,heading,text)=CUES[idx];
     let card=idx==0 || idx+1==CUES.len();
-    let ink=[17,18,19];
+    let ink=PANEL;
     let top=(h/15).clamp(34,56);
     let bar=(h/4).clamp(118,178);
     rect(dc,0,0,w,top,ink);
     rect(dc,0,h-bar,w,bar,ink);
     let area=BoxRect{x:0,y:0,w,h};
-    center_label(dc,area,(top-17)/2,15,GOLD,heading);
+    center_label(dc,area,(top-17)/2,15,TEAL,heading);
+    let step_w=((w-80)/CUES.len() as i32).min(45);
+    let origin=(w-step_w*CUES.len() as i32)/2;
+    for i in 0..CUES.len(){tile(dc,origin+i as i32*step_w,h-bar+5,step_w-4,3,2,if i<=idx{GOLD}else{LINE});}
     let mut font=if card{(w/27).clamp(22,42)}else{(h/33).clamp(15,23)};
     while font>10 && text.lines().any(|l|label_width(dc,font,l)>w-30){font-=1;}
     let step=font+6;

@@ -47,6 +47,9 @@ impl Lake {
     pub const LENGTH: f32 = 12.0;
 
     pub fn near(origin: i64, z: f32, radius: f32) -> Option<Self> {
+        let winter=2140+2280*(origin+z.floor() as i64-1000).div_euclid(2280).max(0);
+        let center=(winter-origin) as f32;
+        if (center-z).abs()<=radius{return Some(Self{z:center});}
         let first = Tunnel::FIRST + 174;
         let id = (origin + (z + radius).floor() as i64 - first).div_euclid(Tunnel::SPACING);
         let center = (first + id * Tunnel::SPACING - origin) as f32;

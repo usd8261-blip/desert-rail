@@ -6,15 +6,16 @@ use crate::{
     settings::Settings,
 };
 
-const PAPER: Color = [244, 229, 198];
-const MUTE: Color = [166, 178, 175];
-const PANEL: Color = [23, 33, 37];
+use crate::render::{tile,fit,mark};
+const PAPER:Color=[244,247,246];
+const MUTE:Color=[167,187,201];
+const PANEL:Color=[19,29,39];
 include!("prologue.rs");
-const WELL: Color = [31, 45, 50];
-const LINE: Color = [61, 76, 80];
-const GOLD: Color = [244, 183, 91];
-const TEAL: Color = [113, 188, 174];
-const RED: Color = [222, 129, 112];
+const WELL:Color=[34,48,62];
+const LINE:Color=[54,71,84];
+const GOLD:Color=[255,171,90];
+const TEAL:Color=[113,222,204];
+const RED:Color=[250,130,119];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -22,6 +23,7 @@ pub enum Page {
     Intro,
     ConfirmNew,
     ConfirmDelete,
+    SaveAs, ConfirmCopy(usize),
     Playing,
     Pause,
     Settings,
@@ -32,45 +34,26 @@ pub enum Page {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
-    Continue, New, Delete, Quit, ConfirmNew, ConfirmDelete, Close, Save, ToTitle, StartJourney,
+    Select(usize), SaveAs, Destination(usize), ConfirmCopy(usize),
+    Continue, New, Delete, Join, Quit, ConfirmNew, ConfirmDelete, Close, Save, ToTitle, StartJourney,
     WagonsTab, FurnitureTab, Wagon(Wagon), Furniture(Furniture), Build, Place(Furniture), Edit(Furniture),
-    Store, Take, Settings, Adjust(Setting, i8),
+    Store, Take, Settings, Adjust(Setting, i8),Tab(usize),Video(usize),Preset(usize),Group(usize),Bind(usize),Reset,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Setting { Distance, Effects, Shadows, Music, Sound }
-
-impl Setting {
-    const ALL: [Self; 5] = [Self::Distance, Self::Effects, Self::Shadows, Self::Music, Self::Sound];
-
-    fn label(self) -> &'static str {
-        match self { Self::Distance => "Дальность прорисовки", Self::Effects => "Детализация шейдеров",
-            Self::Shadows => "Динамические тени", Self::Music => "Музыка", Self::Sound => "Звуки игры" }
-    }
-
-    fn change(self, value: &mut Settings, step: i8) {
-        match self {
-            Self::Distance => value.distance = value.distance.saturating_add_signed(step).min(2),
-            Self::Effects => value.effects = step > 0,
-            Self::Shadows => value.shadows = step > 0,
-            Self::Music => value.music = value.music.saturating_add_signed(step).min(5),
-            Self::Sound => value.sound = value.sound.saturating_add_signed(step).min(5),
-        }
-    }
-
-    fn value(self, settings: Settings) -> String {
-        match self {
-            Self::Distance => format!("{:.0} м", settings.draw_distance()),
-            Self::Effects => if settings.effects { "Высокая" } else { "Базовая" }.into(),
-            Self::Shadows => if settings.shadows { "Вкл." } else { "Выкл." }.into(),
-            Self::Music => format!("{}%", settings.music * 20),
-            Self::Sound => format!("{}%", settings.sound * 20),
-        }
-    }
-}
+include!("preferences.rs");
 
 #[derive(Clone, Copy)]
 enum SaveState { Empty, Ready(Summary), Damaged }
+
+impl SaveState{
+    fn description(self)->String{
+        match self{
+            Self::Ready(a)=>format!("День {}  ·  {:.2} км  ·  Вагонов {}",a.day,a.distance as f64/1000.,a.wagons),
+            Self::Empty=>"Свободен".into(),
+            Self::Damaged=>"Сохранение не читается".into()
+        }
+    }
+}
 
 pub struct Ui {
     pub page: Page,
@@ -79,11 +62,14 @@ pub struct Ui {
     pub recording_time: f32,
     pub settings: Settings,
     settings_return: Page,
-    state: SaveState,
+    tab:usize,video_page:usize,group:usize,pub binding:Option<usize>,swap:Option<u8>,
+    states:[SaveState;Slot::COUNT],
+    selected:usize,
     pub status: String,
     pub direct: Option<String>,
     pub vpn_error: String,
     pub room: String,
+    pub profile:u8,pub seats:usize,pub help:bool,pub title_time:f32,
     pub mouse: Point,
     wagon: Wagon,
     furniture: Furniture,
@@ -96,15 +82,17 @@ impl Ui {
         ui.page = Page::Title;
         ui.settings = Settings::load(slot);
         ui.refresh(slot);
+        ui.selected=(0..Slot::COUNT).filter(|&i|matches!(ui.states[i],SaveState::Ready(_)))
+            .max_by_key(|&i|slot.numbered(i).modified()).unwrap_or(0);
         ui
     }
 
     pub fn playing() -> Self {
         Self {
-            page: Page::Playing, intro_elapsed: 0.0, state: SaveState::Empty, status: String::new(),
-            direct: None, vpn_error: String::new(), room: String::new(),
+            page: Page::Playing, intro_elapsed: 0.0, states:[SaveState::Empty;Slot::COUNT], selected:0, status: String::new(),
+            direct: None, vpn_error: String::new(), room: String::new(),profile:0,seats:4,help:false,title_time:0.,
             village_scene: None, recording_time: 0.0,
-            settings: Settings::default(), settings_return: Page::Title,
+            settings: Settings::default(), settings_return: Page::Title,tab:0,video_page:0,group:0,binding:None,swap:None,
             mouse: Point { x: -1, y: -1 }, wagon: Wagon::Flatbed, furniture: Furniture::Table,
             furniture_tab: false,
         }
@@ -125,6 +113,8 @@ impl Ui {
             Page::Playing => self.open(Page::Pause, game),
             Page::Intro => self.open(Page::Playing, game),
             Page::Settings => self.open(self.settings_return, game),
+            Page::SaveAs=>self.open(Page::Pause,game),
+            Page::ConfirmCopy(_)=>self.open(Page::SaveAs,game),
             Page::Pause | Page::Craft | Page::Furnish(_) | Page::Cargo => self.open(Page::Playing, game),
             Page::ConfirmNew | Page::ConfirmDelete => self.open(Page::Title, game),
             Page::Title => {}
@@ -137,19 +127,19 @@ impl Ui {
     }
 
     pub fn refresh(&mut self, slot: &Slot) {
-        self.state = match slot.read() {
+        self.states=std::array::from_fn(|i|match slot.numbered(i).read() {
             Ok(Some(game)) => SaveState::Ready(Summary::from(&game)),
             Ok(None) => SaveState::Empty,
             Err(_) => SaveState::Damaged,
-        };
+        });
     }
 
     pub fn save(&mut self, game: &Game, slot: &Slot, manual: bool) -> bool {
         if game.road.net==2 {return false;}
-        match slot.write(game) {
+        match slot.numbered(self.selected).write(game) {
             Ok(()) => {
-                self.state = SaveState::Ready(Summary::from(game));
-                if manual { self.status = "Рейс сохранён.".into(); }
+                self.states[self.selected] = SaveState::Ready(Summary::from(game));
+                if manual { self.status = format!("Рейс сохранён в слот {}.",self.selected+1); }
                 true
             }
             Err(_) => {
@@ -157,6 +147,12 @@ impl Ui {
                 false
             }
         }
+    }
+
+    fn save_as(&mut self,game:&Game,slot:&Slot,i:usize){
+        let old=self.selected;
+        self.selected=i;
+        if self.save(game,slot,true){self.page=Page::Pause;}else{self.selected=old;}
     }
 
     fn start_new(&mut self, game: &mut Game, slot: &Slot) {
@@ -171,27 +167,67 @@ impl Ui {
 
     pub fn apply(&mut self, choice: Choice, game: &mut Game, slot: &Slot) -> bool {
         match choice {
-            Choice::Continue => match slot.read() {
+            Choice::Select(i) if self.page==Page::Title && i<Slot::COUNT=>{
+                self.selected=i;self.status.clear();
+            }
+            Choice::SaveAs if self.page==Page::Pause=>{
+                self.refresh(slot);self.open(Page::SaveAs,game);
+            }
+            Choice::Destination(i) if self.page==Page::SaveAs && i<Slot::COUNT=>{
+                self.refresh(slot);
+                if matches!(self.states[i],SaveState::Empty){
+                    self.save_as(game,slot,i);
+                }else{self.open(Page::ConfirmCopy(i),game);}
+            }
+            Choice::ConfirmCopy(i) if self.page==Page::ConfirmCopy(i)=>self.save_as(game,slot,i),
+            Choice::Select(_)|Choice::Destination(_)|Choice::ConfirmCopy(_)|Choice::SaveAs=>{},
+            Choice::Continue => match slot.numbered(self.selected).read() {
                 Ok(Some(saved)) => { *game = saved; self.open(Page::Playing, game); }
                 _ => { self.refresh(slot); self.status = "Не удалось загрузить сохранение.".into(); }
             },
-            Choice::New if !matches!(self.state, SaveState::Empty) => self.open(Page::ConfirmNew, game),
-            Choice::New | Choice::ConfirmNew => self.start_new(game, slot),
+            Choice::New=>{
+                self.refresh(slot);
+                if matches!(self.states[self.selected],SaveState::Empty){self.start_new(game,slot);}
+                else{self.open(Page::ConfirmNew,game);}
+            }
+            Choice::ConfirmNew => self.start_new(game,slot),
             Choice::Delete => self.open(Page::ConfirmDelete, game),
             Choice::ConfirmDelete => {
-                if slot.delete().is_ok() {
-                    self.state = SaveState::Empty;
+                if slot.numbered(self.selected).delete().is_ok() {
+                    self.states[self.selected] = SaveState::Empty;
                     self.page = Page::Title;
                     self.status = "Сохранение удалено.".into();
                 } else {
                     self.status = "Не удалось удалить сохранение.".into();
                 }
             }
+            Choice::Join=>{self.direct=Some(String::new());self.vpn_error.clear();}
             Choice::Quit => return false,
             Choice::StartJourney => self.open(Page::Playing, game),
             Choice::Settings => {
+                self.tab=0;self.video_page=0;self.binding=None;self.swap=None;
                 self.settings_return = self.page;
                 self.open(Page::Settings, game);
+            }
+            Choice::Video(i)=>{self.video_page=i;self.status.clear();}
+            Choice::Preset(i)=>{self.settings.preset(i);self.persist(slot,"");}
+            Choice::Tab(i)=>{self.tab=i;self.status.clear();}
+            Choice::Group(i)=>{self.group=i;self.status.clear();}
+            Choice::Bind(i)=>{
+                self.binding=Some(i);self.swap=None;
+                self.status=format!("{}   ·   Нажми новую кнопку или Esc для отмены",action(i));
+            }
+            Choice::Reset=>{
+                if self.tab==3{self.settings.keys=DEFAULT_KEYS;}
+                else{
+                    let d=Settings::default();let s=&mut self.settings;
+                    match self.tab{
+                        0=>{s.video=d.video;s.distance=d.distance;s.effects=d.effects;s.shadows=d.shadows;s.title_motion=d.title_motion;}
+                        1=>{s.music=d.music;s.sound=d.sound;s.master=d.master;s.chat=d.chat;s.dialogue=d.dialogue;s.mic=d.mic;}
+                        _=>{s.fov=d.fov;s.sensitivity=d.sensitivity;s.invert=d.invert;s.tips=d.tips;s.aim=d.aim;}
+                    }
+                }
+                self.persist(slot,"Значения по умолчанию восстановлены.");
             }
             Choice::Adjust(setting, step) => {
                 setting.change(&mut self.settings, step);
@@ -230,7 +266,7 @@ impl Ui {
     }
 
     pub fn default_title_choice(&self) -> Option<Choice> {
-        match self.state {
+        match self.states[self.selected] {
             SaveState::Ready(_) => Some(Choice::Continue),
             SaveState::Empty => Some(Choice::New),
             SaveState::Damaged => None,
@@ -252,7 +288,7 @@ impl BoxRect {
         (self.x..self.x + self.w).contains(&point.x) && (self.y..self.y + self.h).contains(&point.y)
     }
 
-    fn fill(self, dc: Handle, color: Color) { rect(dc, self.x, self.y, self.w, self.h, color); }
+    fn fill(self, dc: Handle, color: Color) { tile(dc, self.x, self.y, self.w, self.h,10,color); }
 }
 
 struct Button {
@@ -264,12 +300,13 @@ struct Button {
 }
 
 fn panel(page: Page, w: i32, h: i32) -> BoxRect {
-    let (width, height) = if page == Page::Craft { (740, 466) }
-        else if page == Page::Title { (358, 448) }
+    let (width, height) = if page==Page::Settings{(740,500)} else if page == Page::Craft { (740, 466) }
+        else if page == Page::Title { (382, 498) }
+        else if page==Page::SaveAs { (552,470) }
         else if matches!(page, Page::Furnish(_) | Page::Settings | Page::Pause) { (495, 435) }
         else { (495, 390) };
     let width = width.min(w - 40).max(1);
-    let x = if page == Page::Title { (w / 13).clamp(20, 98) } else { (w - width) / 2 };
+    let x = if page == Page::Title { (w / 16).clamp(16, 94) } else { (w - width) / 2 };
     BoxRect { x, y: ((h - height) / 2).max(12), w: width, h: height }
 }
 
@@ -285,34 +322,40 @@ fn buttons(ui: &Ui, w: i32, h: i32, game: &Game) -> Vec<Button> {
     match ui.page {
         Page::Playing | Page::Intro => {}
         Page::Title => {
-            if matches!(ui.state, SaveState::Ready(_)) {
-                row(Choice::Continue, "Продолжить рейс", true, true, 226);
+            let ready=matches!(ui.states[ui.selected], SaveState::Ready(_));
+            if ready{row(Choice::Continue,"Продолжить рейс",true,true,216);}
+            row(Choice::New,"Новый рейс",true,!ready,if ready{267}else{216});
+            row(Choice::Join,"Игра по сети",true,false,if ready{318}else{267});
+            row(Choice::Settings,"Настройки",true,false,if ready{369}else{318});
+            for i in 0..Slot::COUNT{
+                button(Choice::Select(i),"",true,false,28+i as i32*66,137,61,35);
             }
-            row(Choice::New, "Новый рейс", true, !matches!(ui.state, SaveState::Ready(_)),
-                if matches!(ui.state, SaveState::Ready(_)) { 277 } else { 226 });
-            row(Choice::Settings, "Настройки", true, false, 326);
-            button(Choice::Delete, "Удалить рейс", !matches!(ui.state, SaveState::Empty), false, 28, 378, width * 3 / 5 - 4, 34);
-            button(Choice::Quit, "Выход", true, false, 28 + width * 3 / 5 + 4, 378, width * 2 / 5 - 4, 34);
+            let y=if ready{420}else{369};
+            if !matches!(ui.states[ui.selected],SaveState::Empty){
+                button(Choice::Delete,"Удалить рейс",true,false,28,y,width*3/5-4,36);
+                button(Choice::Quit,"Выход",true,false,28+width*3/5+4,y,width*2/5-4,36);
+            }else{button(Choice::Quit,"Выход",true,false,28,y,width,38);}
         }
         Page::Pause => {
             row(Choice::Close, "Продолжить рейс", true, true, 144);
-            row(Choice::Save, "Сохранить рейс", true, false, 196);
+
             row(Choice::ToTitle, "Сохранить и выйти в меню", true, false, 248);
             row(Choice::Settings, "Настройки", true, false, 300);
             row(Choice::Quit, "Выйти из игры", true, false, 352);
+            button(Choice::Save,"Сохранить",true,false,28,196,width/2-4,43);
+            button(Choice::SaveAs,"Сохранить как…",true,false,32+width/2,196,width/2-4,43);
         }
-        Page::Settings => {
-            for (index, setting) in Setting::ALL.into_iter().enumerate() {
-                let mut lower = ui.settings;
-                let mut higher = ui.settings;
-                setting.change(&mut lower, -1);
-                setting.change(&mut higher, 1);
-                let y = 110 + index as i32 * 48;
-                button(Choice::Adjust(setting, -1), "−", lower != ui.settings, false, frame.w - 118, y, 37, 32);
-                button(Choice::Adjust(setting, 1), "+", higher != ui.settings, false, frame.w - 68, y, 37, 32);
+        Page::SaveAs=>{
+            for i in 0..Slot::COUNT{
+                button(Choice::Destination(i),"",i!=ui.selected,false,28,122+i as i32*51,width,45);
             }
-            button(Choice::Close, "Назад", true, true, 28, 361, width, 43);
+            button(Choice::Close,"Назад",true,false,28,389,width,40);
         }
+        Page::ConfirmCopy(i)=>{
+            row(Choice::ConfirmCopy(i),"Заменить сохранение",true,true,183);
+            row(Choice::Close,"Отмена",true,false,238);
+        }
+        Page::Settings => preferences_buttons(ui,&mut button),
         Page::ConfirmNew | Page::ConfirmDelete => {
             let is_new = ui.page == Page::ConfirmNew;
             row(if is_new { Choice::ConfirmNew } else { Choice::ConfirmDelete },
@@ -370,14 +413,17 @@ fn buttons(ui: &Ui, w: i32, h: i32, game: &Game) -> Vec<Button> {
 }
 
 fn center_label(dc: Handle, area: BoxRect, y: i32, size: i32, color: Color, text: &str) {
+    let mut size=size;
+    while size>11 && label_width(dc,size,text)>area.w-16{size-=1;}
     let width = label_width(dc, size, text);
     label(dc, area.x + (area.w - width) / 2, area.y + y, size, color, text);
 }
 
 fn draw_card(dc: Handle, ui: &Ui, game: &Game, button: &Button, (wood, metal): (u32, u32), description: &str, chosen: bool) {
     let area = button.bounds;
-    area.fill(dc, if chosen || area.contains(ui.mouse) { [51, 66, 66] } else { WELL });
-    rect(dc, area.x, area.y, area.w, 2, if chosen { GOLD } else { LINE });
+    area.fill(dc,if chosen{GOLD}else if area.contains(ui.mouse){TEAL}else{LINE});
+    tile(dc,area.x+2,area.y+2,area.w-4,area.h-4,8,if chosen{[50,57,62]}else{WELL});
+    if chosen{tile(dc,area.x+9,area.y+10,6,6,3,GOLD);}
     center_label(dc, area, 10, 17, PAPER, button.label);
     center_label(dc, area, 36, if area.w<185 {11} else {13}, MUTE, description);
     let affordable = game.wood >= wood && game.metal >= metal;
@@ -391,38 +437,55 @@ pub fn draw(dc: Handle, w: i32, h: i32, game: &Game, ui: &Ui) {
     }
     let area = panel(ui.page, w, h);
     let (x, y) = (area.x + 28, area.y);
-    rect(dc, area.x + 8, y + 9, area.w, area.h, [14, 23, 26]);
-    area.fill(dc, PANEL);
-    rect(dc, area.x, y, 4, area.h, GOLD);
-    rect(dc, x, y + 28, 44, 3, GOLD);
-    let title = match ui.page {
-        Page::Title => "ПЫЛЬНЫЙ",
-        Page::Pause => "Пауза",
-        Page::Settings => "Настройки",
-        Page::ConfirmNew => "Начать новый рейс?",
-        Page::ConfirmDelete => "Удалить сохранение?",
-        Page::Craft => "Верстак",
-        Page::Furnish(_) => "Обстановка вагона",
-        Page::Cargo => "Складской вагон",
-        Page::Playing | Page::Intro => return,
-    };
-    label(dc, x, y + 43, if ui.page == Page::Title { 42 } else { 29 }, PAPER, title);
-    match ui.page {
-        Page::Title => {
-            label(dc, x, y + 87, 42, GOLD, "ПЕРЕГОН");
-            label(dc, x, y + 140, 16, MUTE, "Выживание на поезде в пустыне");
-            rect(dc, x, y + 173, area.w - 56, 35, WELL);
-            match ui.state {
-                SaveState::Ready(summary) => {
-                    label(dc, x+12, y+180, 15, PAPER, &format!("День {}  ·  {:.2} км  ·  Вагонов {}", summary.day,
-                        summary.distance as f64 / 1000.0, summary.wagons));
-                }
-                SaveState::Empty => { label(dc, x+12, y+180, 15, MUTE, "Сохранений пока нет"); }
-                SaveState::Damaged => { label(dc, x+12, y+180, 15, RED, "Сохранение не читается"); }
-            }
+    if ui.page==Page::Title{
+        rect(dc,0,0,w,h,[9,18,28]);
+        mark(dc,x,y+1);
+        label(dc,x+49,y+2,13,TEAL,"БЕСКОНЕЧНЫЙ РЕЙС");
+        label(dc,x+49,y+19,12,MUTE,"ВЫЖИВАНИЕ    /    1–4 ИГРОКА");
+        label(dc,x-3,y+40,43,PAPER,"ПЫЛЬНЫЙ");
+        label(dc,x-3,y+79,43,GOLD,"ПЕРЕГОН");
+        let (line,c)=match ui.states[ui.selected]{
+            SaveState::Ready(a)=>(format!("День {}    /    {:.2} км    /    Вагонов {}",a.day,a.distance as f64/1000.,a.wagons),TEAL),
+            SaveState::Empty=>("Свободен".into(),PAPER),
+            SaveState::Damaged=>("Сохранение не читается".into(),RED)
+        };
+        fit(dc,x,y+182,area.w-56,15,c,&format!("Слот {}   ·   {line}",ui.selected+1));
+        if w>780 && h>518{
+            let version=format!("СБОРКА   {}",env!("CARGO_PKG_VERSION"));
+            label(dc,w-label_width(dc,13,&version)-26,h-35,13,MUTE,&version);
+        }
+    }else{
+        rect(dc,0,0,w,h,[7,14,21]);
+        tile(dc,area.x-1,y-1,area.w+2,area.h+2,17,LINE);
+        tile(dc,area.x,y,area.w,area.h,16,PANEL);
+        let (group,title)=match ui.page{
+            Page::Pause=>("ТЕКУЩИЙ РЕЙС","Пауза"),
+            Page::SaveAs=>("СОХРАНЕНИЯ","Сохранить как…"),
+            Page::ConfirmCopy(_)=>("СОХРАНЕНИЯ","Заменить сохранение?"),
+            Page::Settings=>("ПАРАМЕТРЫ","Настройки"),
+            Page::ConfirmNew=>("СОХРАНЕНИЕ","Начать новый рейс?"),
+            Page::ConfirmDelete=>("СОХРАНЕНИЕ","Удалить сохранение?"),
+            Page::Craft=>("МАСТЕРСКАЯ","Верстак"),
+            Page::Furnish(_)=>("ИНТЕРЬЕР","Обстановка вагона"),
+            Page::Cargo=>("МАТЕРИАЛЫ","Складской вагон"),
+            _=>return
+        };
+        tile(dc,x,y+25,20,4,2,GOLD);
+        label(dc,x+29,y+18,13,TEAL,group);
+        label(dc,x,y+37,30,PAPER,title);
+        tile(dc,area.x+area.w-68,y+20,40,23,6,WELL);
+        label(dc,area.x+area.w-58,y+23,13,MUTE,"Esc");
+    }
+    match ui.page{
+        Page::Title=>{}
+        Page::SaveAs=>label(dc,x,y+86,15,MUTE,"После записи автосохранение перейдёт в выбранный слот."),
+        Page::ConfirmCopy(i)=>{
+            label(dc,x,y+94,16,PAPER,&format!("Слот {}   ·   {}",i+1,ui.states[i].description()));
+            label(dc,x,y+126,15,RED,"Предыдущее содержимое этого слота будет удалено.");
         }
         Page::ConfirmNew | Page::ConfirmDelete => {
-            label(dc, x, y+102, 16, MUTE, if ui.page == Page::ConfirmNew {
+            fit(dc,x,y+88,area.w-56,16,PAPER,&format!("Слот {}   ·   {}",ui.selected+1,ui.states[ui.selected].description()));
+            label(dc, x, y+124, 16, MUTE, if ui.page == Page::ConfirmNew {
                 "Существующий рейс будет заменён."
             } else { "Прогресс этого рейса будет удалён." });
         }
@@ -440,40 +503,57 @@ pub fn draw(dc: Handle, w: i32, h: i32, game: &Game, ui: &Ui) {
             label(dc, x, y+123, 16, MUTE, &format!("В рюкзаке  ·  Доски {}  ·  Металл {}", game.wood, game.metal));
         }
         Page::Pause => {
-            rect(dc, x, y + 93, area.w - 56, 35, WELL);
-            label(dc, x + 12, y + 101, 15, TEAL, &format!("День {}  ·  {:.2} км  ·  {:.1} л топлива",
-                game.day, game.distance() as f64 / 1000.0, game.fuel));
+            tile(dc,x,y+93,area.w-56,35,8,WELL);
+            label(dc, x + 12, y + 101, 15, TEAL, &format!("Слот {}  ·  День {}  ·  {:.2} км  ·  {:.1} л",
+                ui.selected+1,game.day, game.distance() as f64 / 1000.0, game.fuel));
         }
-        Page::Settings => {
-            for (index, setting) in Setting::ALL.into_iter().enumerate() {
-                let row = y + 110 + index as i32 * 48;
-                rect(dc, x, row + 36, area.w - 56, 1, LINE);
-                label(dc, x, row + 5, 15, PAPER, setting.label());
-                let value = setting.value(ui.settings);
-                label(dc, area.x + area.w - 132 - label_width(dc, 15, &value), row + 5, 15, TEAL, &value);
-            }
-        }
+        Page::Settings => preference_values(dc,ui,x,y),
         Page::Playing | Page::Intro => {}
     }
     for button in buttons(ui, w, h, game) {
         let bounds = button.bounds;
         match button.choice {
+            Choice::Select(i)|Choice::Destination(i)=>{
+                let active=i==ui.selected;
+                let hovered=button.enabled && bounds.contains(ui.mouse);
+                let color=match ui.states[i]{SaveState::Empty=>MUTE,SaveState::Ready(_)=>TEAL,SaveState::Damaged=>RED};
+                bounds.fill(dc,if active{GOLD}else if hovered{[57,78,94]}else{WELL});
+                let ink=if active{PANEL}else{PAPER};
+                let a=bounds.x;let b=bounds.y;
+                label(dc,a+12,b+(bounds.h-20)/2,15,ink,&format!("{:02}",i+1));
+                let dot=if active{PANEL}else{color};
+                tile(dc,a+40,b+bounds.h/2-4,9,9,5,dot);
+                if matches!(ui.states[i],SaveState::Empty){tile(dc,a+42,b+bounds.h/2-2,5,5,3,if active{GOLD}else{WELL});}
+                if ui.page==Page::SaveAs{
+                    fit(dc,a+65,b+12,bounds.w-163,16,ink,&ui.states[i].description());
+                    label(dc,a+bounds.w-89,b+13,14,ink,if active{"Текущий"}else{"Выбрать"});
+                }
+            }
+            Choice::Bind(i)=>binding_row(dc,ui,bounds,i),
             Choice::Wagon(wagon) => draw_card(dc, ui, game, &button, wagon.recipe(), wagon.description(), ui.wagon == wagon),
             Choice::Furniture(furniture) => draw_card(dc, ui, game, &button, furniture.recipe(),
                 &format!("В рюкзаке: {}", game.furniture_count(furniture)), ui.furniture == furniture),
             _ => {
                 let hovered = button.enabled && bounds.contains(ui.mouse);
-                let color = if !button.enabled { [29, 42, 46] }
-                    else if button.emphasized && hovered { [255, 207, 123] }
-                    else if button.emphasized { GOLD } else if hovered { [50, 67, 68] } else { WELL };
-                bounds.fill(dc, color);
-                let ink = if !button.enabled { [114,133,132] } else if button.emphasized { PANEL } else { PAPER };
-                center_label(dc, bounds, if bounds.h < 38 { 7 } else { 10 }, 16, ink, button.label);
+                let danger=matches!(button.choice,Choice::ConfirmDelete|Choice::Delete|Choice::ConfirmCopy(_));
+                let primary=button.emphasized && !matches!(ui.page,Page::Furnish(_));
+                let color=if !button.enabled{[26,37,48]}else if primary{
+                    if danger{if hovered{[255,164,151]}else{RED}}else if hovered{[255,199,139]}else{GOLD}
+                }else if hovered{[57,78,94]}else{WELL};
+                tile(dc,bounds.x,bounds.y,bounds.w,bounds.h,9,color);
+                let ink=if !button.enabled{[126,146,157]}else if primary{PANEL}else if danger{RED}else{PAPER};
+                if ui.page==Page::Title && bounds.h==43{
+                    label(dc,bounds.x+18,bounds.y+10,17,ink,button.label);
+                    let suffix=if primary{"Enter   →"}else if button.choice==Choice::Join{"F9   →"}else{"→"};
+                    label(dc,bounds.x+bounds.w-18-label_width(dc,15,suffix),bounds.y+11,15,if primary{ink}else{TEAL},suffix);
+                }else{
+                    center_label(dc,bounds,(bounds.h-21)/2,16,ink,button.label);
+                }
             }
         }
     }
     if !ui.status.is_empty() {
-        label(dc, x, y + area.h - 25, 14, TEAL, &ui.status);
+        fit(dc,x,y+area.h-27,area.w-56,14,TEAL,&ui.status);
     }
 }
 
@@ -490,13 +570,75 @@ mod tests {
     }
 
     #[test]
+    fn menu_targets_follow_scaled_pointer(){
+        let game=Game::with_seed(11);
+        let mut ui=Ui::playing();ui.open(Page::Title,&game);
+        for (w,h) in [(640,400),(800,600),(1084,681),(1920,1080),(3840,2160)]{
+            let (cw,ch)=crate::render::canvas(w,h);
+            for b in buttons(&ui,cw,ch,&game){
+                let a=b.bounds;
+                assert!(a.x>=0 && a.y>=0 && a.x+a.w<=cw && a.y+a.h<=ch);
+                ui.mouse=Point{x:(a.x+a.w/2)*w/cw,y:(a.y+a.h/2)*h/ch};
+                crate::render::pointer(w,h,&mut ui.mouse);
+                assert!(ui.hovered(cw,ch,&game)==Some(b.choice));
+            }
+        }
+        let mut g=Game::new();
+        click(&mut ui,&mut g,&Slot::isolated(),Choice::Join);
+        assert!(ui.direct.is_some());
+    }
+
+    #[test]
+    fn controls_cancel_confirm_and_reset(){
+        let mut ui=Ui::playing();let mut game=Game::new();let slot=Slot::isolated();
+        ui.open(Page::Pause,&game);
+        click(&mut ui,&mut game,&slot,Choice::Settings);
+        click(&mut ui,&mut game,&slot,Choice::Tab(3));
+        click(&mut ui,&mut game,&slot,Choice::Bind(2));
+        ui.bind_input(81,&slot);
+        assert!(ui.swap==Some(81));
+        ui.bind_input(27,&slot);
+        assert_eq!(ui.settings.keys,DEFAULT_KEYS);
+        click(&mut ui,&mut game,&slot,Choice::Bind(2));
+        ui.bind_input(81,&slot);
+        ui.bind_input(13,&slot);
+        assert_eq!((ui.settings.keys[2],ui.settings.keys[27]),(81,69));
+        assert_eq!(Settings::load(&slot),ui.settings);
+        click(&mut ui,&mut game,&slot,Choice::Reset);
+        assert_eq!(Settings::load(&slot).keys,DEFAULT_KEYS);
+        click(&mut ui,&mut game,&slot,Choice::Close);
+        assert!(ui.page==Page::Pause);
+        std::fs::remove_file(slot.settings_path().unwrap()).unwrap();
+    }
+    #[test]
+    fn graphics_pages_persist_and_reset_together(){
+        let slot=Slot::isolated();
+        let mut game=Game::new();
+        let mut ui=Ui::new(&slot);
+        for choice in [Choice::Settings,Choice::Preset(2),Choice::Adjust(Setting::Distance,1),Choice::Video(1),
+            Choice::Adjust(Setting::Lightning,-1),Choice::Video(2),
+            Choice::Adjust(Setting::Grain,-1),Choice::Adjust(Setting::Brightness,1)]{
+            click(&mut ui,&mut game,&slot,choice);
+        }
+        let loaded=Ui::new(&slot).settings;
+        assert_eq!(loaded,ui.settings);
+        assert_eq!(loaded.draw_distance(),400.);
+        assert_eq!(loaded.video.brightness,11);
+        assert!(!loaded.video.lightning && !loaded.video.grain);
+        click(&mut ui,&mut game,&slot,Choice::Reset);
+        assert_eq!(Settings::load(&slot),Settings::default());
+        std::fs::remove_file(slot.settings_path().unwrap()).unwrap();
+    }
+    #[test]
     fn settings_can_be_changed_from_the_title_without_starting_a_journey() {
         let slot = Slot::isolated();
         let mut game = Game::new();
         let mut ui = Ui::new(&slot);
         click(&mut ui, &mut game, &slot, Choice::Settings);
         click(&mut ui, &mut game, &slot, Choice::Adjust(Setting::Distance, -1));
+        click(&mut ui,&mut game,&slot,Choice::Tab(1));
         click(&mut ui, &mut game, &slot, Choice::Adjust(Setting::Music, -1));
+        click(&mut ui,&mut game,&slot,Choice::Tab(0));
         click(&mut ui, &mut game, &slot, Choice::Adjust(Setting::Shadows, -1));
         assert_eq!(ui.settings.draw_distance(), 175.0);
         assert_eq!(ui.settings.music, 1);
@@ -533,6 +675,55 @@ mod tests {
         assert_eq!((game.wood, game.metal), (2, 10));
         assert!(buttons(&ui, 1084, 681, &game).into_iter()
             .any(|button| button.choice == Choice::Build && !button.enabled));
+    }
+
+    #[test]
+    fn five_independent_journeys_and_copy(){
+        let base=Slot::isolated();
+        let mut game=Game::with_seed(11);
+        game.train=100.;
+        base.write(&game).unwrap();
+        let mut ui=Ui::new(&base);
+        assert_eq!(ui.selected,0);
+        click(&mut ui,&mut game,&base,Choice::Continue);
+        assert_eq!(game.distance(),100);
+        for i in 1..5{
+            ui.escape(&game);
+            click(&mut ui,&mut game,&base,Choice::SaveAs);
+            click(&mut ui,&mut game,&base,Choice::Destination(i));
+            assert_eq!(ui.selected,i);
+            assert!(ui.page==Page::Pause);
+            click(&mut ui,&mut game,&base,Choice::Close);
+            game.train+=100.;
+            assert!(ui.save(&game,&base,false));
+        }
+        ui.escape(&game);
+        click(&mut ui,&mut game,&base,Choice::SaveAs);
+        click(&mut ui,&mut game,&base,Choice::Destination(0));
+        assert!(ui.page==Page::ConfirmCopy(0));
+        click(&mut ui,&mut game,&base,Choice::Close);
+        assert_eq!(ui.selected,4);
+        for i in 0..5{
+            let mut menu=Ui::new(&base);
+            click(&mut menu,&mut game,&base,Choice::Select(i));
+            click(&mut menu,&mut game,&base,Choice::Continue);
+            assert_eq!(game.distance(),100*(i as u64+1));
+        }
+        click(&mut ui,&mut game,&base,Choice::Destination(1));
+        click(&mut ui,&mut game,&base,Choice::ConfirmCopy(1));
+        assert_eq!(base.numbered(1).read().unwrap().unwrap().distance(),500);
+        click(&mut ui,&mut game,&base,Choice::ToTitle);
+        click(&mut ui,&mut game,&base,Choice::Select(2));
+        click(&mut ui,&mut game,&base,Choice::New);
+        assert!(ui.page==Page::ConfirmNew);
+        ui.escape(&game);
+        click(&mut ui,&mut game,&base,Choice::Delete);
+        click(&mut ui,&mut game,&base,Choice::ConfirmDelete);
+        for i in 0..5{
+            let s=base.numbered(i);
+            assert_eq!(s.read().unwrap().is_none(),i==2);
+            s.delete().unwrap();
+        }
     }
 
     #[test]

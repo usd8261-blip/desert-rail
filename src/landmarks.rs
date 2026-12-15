@@ -1,10 +1,10 @@
-fn landmarks(s:&mut Scene,g:&Game){
+fn landmarks(s:&mut Scene,g:&Game,distance:f32){
     for (j,&p) in g.sidings.iter().enumerate(){
         let c=(p-g.origin() as f64) as f32;
-        if (s.eye[2]-c).abs()>190.{continue;}
+        if (s.eye[2]-c).abs()>distance{continue;}
         let w=g.parked[j];let id=u32::MAX-j as u32;
         s.on_track(g.track_x(c),c,g.track_yaw(c),TRAIN_WIDTH_SCALE,|s|{
-            draw_wagon(s,w,false,g.trim);car_details(s,g,w,id);
+            draw_wagon(s,w,false,g.trim);car_details(s,g,w,id);fittings(s,g,id,w);
             if w==Wagon::Greenhouse{garden_model(s,g.crops.get(&id).copied());}
             for f in Furniture::ALL.into_iter().filter(|&f|g.has_wagon_furniture(id,f)){
                 s.with_furniture(g.furniture_pose(id,f),|s|draw_placeable(s,f));
@@ -12,13 +12,36 @@ fn landmarks(s:&mut Scene,g:&Game){
         });
     }
     let mut last=i64::MIN;
-    for offset in [-170.,0.,170.] {
+    let steps=(distance/170.).ceil() as i32;
+    for offset in (-steps..=steps).map(|k|k as f32*170.) {
         let (p,i,z)=g.site(s.eye[2]+offset);
-        if p==last || (z-s.eye[2]).abs()>192.{continue;}
+        if p==last || (z-s.eye[2]).abs()>distance{continue;}
         last=p;
         let steel=[60,69,69];let cement=[151,144,125];let glass=[40,58,66];let rust=[151,65,41];
         match i {
             0|3|4=>{
+                if i==0{
+                    for j in 0..=5{
+                        let x=31.+j as f32*18.;
+                        s.flat(x,0.023,z,5.,144.,[63,64,61]);
+                        for k in -17..18{s.flat(x,0.035,z+k as f32*4.,0.09,1.9,[201,183,120]);}
+                    }
+                    for j in -3..=3{s.flat(76.,0.027,z+j as f32*24.,96.,6.,[63,64,61]);}
+                    for col in 0..5{for row in -3..3{
+                        let x=40.+col as f32*18.;let c=z+12.+row as f32*24.;
+                        if let Some(t)=g.city_block(x,c){
+                            if (s.eye[0]-x).hypot(s.eye[2]-c)<31.{tower(s,g,x,c,t.floors,false,p,1.);}
+                            else{
+                                s.block([x,0.,c],[12.,t.floors as f32*3.,10.],[144,122,99]);
+                                for k in 0..t.floors{
+                                    let y=k as f32*3.+1.;
+                                    s.block([x,y,c],[12.08,1.12,8.9],glass);
+                                    s.block([x,y,c],[10.9,1.12,10.08],glass);
+                                }
+                            }
+                        }
+                    }}
+                }
                 if i==3{
                     let shore=|j:i32,r:f32,y:f32|{
                         let t=j as f32*std::f32::consts::TAU/96.;

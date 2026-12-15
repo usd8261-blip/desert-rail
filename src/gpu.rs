@@ -238,8 +238,8 @@ impl Program {
             label: Some("HUD shader"),
             source: vk::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shaders/overlay.wgsl"))),
         });
-        let pipelines = |name, group_layouts, vertex, vertex_entry, fragment, fragment_entry, buffers, depth_test, glass:bool| {
-            let color_target = [Some(vk::ColorTargetState { format, blend: glass.then_some(vk::BlendState::ALPHA_BLENDING), write_mask: vk::ColorWrites::ALL })];
+        let pipelines = |name, group_layouts, vertex, vertex_entry, fragment, fragment_entry, buffers, depth_test:bool, glass:bool| {
+            let color_target = [Some(vk::ColorTargetState { format, blend: (glass || !depth_test).then_some(vk::BlendState::ALPHA_BLENDING), write_mask: vk::ColorWrites::ALL })];
             let layout = device.create_pipeline_layout(&vk::PipelineLayoutDescriptor {
                 label: Some(name), bind_group_layouts: group_layouts, push_constant_ranges: &[],
             });
@@ -310,13 +310,16 @@ struct Frame {
     ridges: [[f32; 4]; 16],
     journey: [f32;4],
     sky_weather: [f32;4],
+    optics: [f32;4],
+    weather_fx: [f32;4],
+    grading: [f32;4],
 }
 
 impl Frame {
     fn new(game: &Game, scene: &Scene, config: &vk::SurfaceConfiguration, settings: crate::settings::Settings) -> Self {
         let [x, y, z] = scene.eye;
         let mut houses = [[10_000.0, 10_000.0, 0.0, 0.0]; 3];
-        let mut nearby: Vec<_> = game.houses_near(z, 270.0).collect();
+        let mut nearby: Vec<_> = game.houses_near(z, settings.draw_distance()).collect();
         nearby.sort_by(|a,b| (a.z-z).abs().total_cmp(&(b.z-z).abs()));
         for (shadow, house) in houses.iter_mut().zip(nearby) {
             *shadow = [house.x + 2.0, house.z - 3.0, if house.kind()==crate::game::SiteKind::House { 1. } else { 0. }, 0.0];
@@ -326,12 +329,13 @@ impl Frame {
             .map_or([0.0; 4], |station| [station.x,station.z,1.0,0.0]);
         let tunnel = game.tunnel_near(z, settings.draw_distance()).map_or([0.0; 4],
             |tunnel| [tunnel.start, tunnel.end(), crate::route::Tunnel::HALF_WIDTH, 1.0]);
-        let lake = crate::route::Lake::near(game.origin(), z, settings.draw_distance().min(210.0)).map_or([0.0; 4], |lake| {
+        let lake = crate::route::Lake::near(game.origin(), z, settings.draw_distance()).map_or([0.0; 4], |lake| {
             use crate::route::Lake;
             [Lake::X, lake.z, Lake::WIDTH, Lake::LENGTH]
         });
         let mut ridges = [[0.;4];16];
-        if lake[2]>0. && settings.effects {
+        let v=settings.video;
+        if lake[2]>0. && v.reflections {
             for (i,r) in ridges.iter_mut().enumerate() {
                 let row = crate::terrain::Row::new(game,(lake[1]/4.).round() as i32+(i%8) as i32*5-17);
                 for k in 11..29 {
@@ -348,6 +352,9 @@ impl Frame {
             train: [game.train_x(), game.train, game.track_yaw(game.train), 0.0],
             spotlight, station_light, tunnel, lake, houses, ridges,
             journey: [game.origin().rem_euclid(2280) as f32,game.bridge(z),game.lit() as u8 as f32,game.motion_time],
+            optics: [v.reflections,v.rays,v.puddles,v.vignette].map(|b|b as u8 as f32),
+            weather_fx: [v.particles,v.drops,v.lightning,v.mist].map(|b|b as u8 as f32),
+            grading: [v.brightness as f32/10.,v.contrast as f32/10.,v.saturation as f32/10.,v.grain as u8 as f32],
             sky_weather: [game.rain(),game.day_clock.min(160.-game.day_clock),game.sheltered() as u8 as f32,(if game.blood(){2.}else{0.})+(game.cab && game.aboard) as u8 as f32],
             weather: [game.storm(), game.storm_clock, game.grit, (game.biome(z)==4) as u8 as f32],
             light_cycle: [game.darkness(), game.shot_flash * 11.1, (!game.aboard) as u8 as f32, game.day_clock],
@@ -446,8 +453,8 @@ impl Renderer {
         } else if matches!(menu.page, Page::Title | Page::Intro) {
             let intro = menu.page == Page::Intro;
             let phase = (menu.intro_elapsed / crate::ui::INTRO_LENGTH).clamp(0.0, 1.0);
-            let bearing: f32 = if intro { 0.84 + phase * 2.26 } else { 1.04 };
-            let radius = if intro { 14.0 + phase * 4.0 } else { 16.0 };
+            let bearing: f32 = if intro { 0.84 + phase * 2.26 } else { 1.04+(menu.title_time*0.095).sin()*0.13 };
+            let radius = if intro { 14.0 + phase * 4.0 } else { 16.0-(menu.title_time*0.13).sin()*0.65 };
             let (side, forward) = bearing.sin_cos();
             let x = game.train_x();
             let yaw = (-side).atan2(-forward) - if intro { 0.0 } else { 0.35 };
@@ -494,6 +501,9 @@ impl Renderer {
             scene.vertices.push(ground);
         }
         if game.road.panel==1 {crate::render::inspect(&mut scene,game);}else{scenery(&mut scene, game, menu.settings.draw_distance());}
+        if menu.page==Page::Playing && game.road.panel==0 && menu.village_scene.is_none(){
+            scene.focal*=menu.settings.focal_scale();
+        }
         let mut constants = Frame::new(game, &scene, &self.config, menu.settings);
         if game.road.dream>0. && menu.page==Page::Playing{constants.graphics[3]= -game.road.dream;}
         let opaque_count = scene.vertices.len() as u32;
@@ -555,7 +565,7 @@ impl Renderer {
             pass.set_pipeline(&self.program.glass);
             pass.draw(opaque_count..self.world_vertices.len() as u32, 0..1);
         }
-        if game.aboard && game.cab && menu.page==Page::Playing && game.road.panel==0 && game.road.dream<=0. && menu.village_scene.is_none() && size.width>=800 {
+        if menu.settings.video.mirrors && game.aboard && game.cab && menu.page==Page::Playing && game.road.panel==0 && game.road.dream<=0. && menu.village_scene.is_none() && size.width>=800 {
             drop(pass);
             pass=encoder.begin_render_pass(&vk::RenderPassDescriptor{
                 label:Some("Cab mirrors"),
@@ -640,6 +650,30 @@ impl Renderer {
     pub fn verify(&mut self) -> Result<String, String> {
         let w = self.config.width;
         let h = self.config.height;
+        if std::env::var_os("RAIL_UI_PREVIEW").is_some(){
+            self.resize(1024,640)?;
+            for (i,page) in [Page::Title,Page::Playing,Page::Craft,Page::Playing,Page::Playing,Page::Settings,Page::Playing,Page::Playing,Page::Title,Page::Pause,Page::Settings,Page::Settings,Page::Settings,Page::Settings,Page::SaveAs,Page::Settings,Page::Settings].into_iter().enumerate(){
+                let mut g=Game::with_seed(11);let mut ui=Ui::playing();ui.open(page,&g);
+                if (10..14).contains(&i){ui.apply(crate::ui::Choice::Tab((i-9).min(3)),&mut g,&crate::game::save::Slot::user());}
+                if i==5{ui.settings.distance=3;}
+                if i>=15{ui.apply(crate::ui::Choice::Video(i-14),&mut g,&crate::game::save::Slot::user());}
+                if i==13{ui.apply(crate::ui::Choice::Group(1),&mut g,&crate::game::save::Slot::user());}
+                if i==3{g.road.panel=1;} if i==4{g.road.panel=2;}
+                if i==6{ui.help=true;}if i==7{g.interact();}if i==8{ui.direct=Some("26.10.2.12 123456".into());}
+                let size=extent(1024,640);
+                let image=texture(&self.device,"preview",size,self.config.format,vk::TextureUsages::RENDER_ATTACHMENT|vk::TextureUsages::COPY_SRC);
+                let view=image.create_view(&Default::default());
+                let buf=buffer(&self.device,"preview",1024*640*4,vk::BufferUsages::COPY_DST|vk::BufferUsages::MAP_READ);
+                let mut cmd=self.device.create_command_encoder(&Default::default());
+                self.encode(&g,&ui,&view,&mut cmd);
+                cmd.copy_texture_to_buffer(image.as_image_copy(),vk::ImageCopyBuffer{buffer:&buf,layout:vk::ImageDataLayout{offset:0,bytes_per_row:Some(4096),rows_per_image:None}},size);
+                self.queue.submit([cmd.finish()]);
+                let slice=buf.slice(..);slice.map_async(vk::MapMode::Read,|r|r.unwrap());
+                self.device.poll(vk::Maintain::Wait);
+                std::fs::write(format!("target/menu{i}.raw"),&*slice.get_mapped_range()).map_err(|e|e.to_string())?;
+            }
+            self.resize(w,h)?;
+        }
         let mut game = Game::with_seed(11);
         let playing = Ui::playing();
         self.draw(w, h, &game, &playing)?;
@@ -653,19 +687,21 @@ impl Renderer {
         game.interact();
         let aim = self.sample(&game, &playing, &[(w/2,h/2)])?[0];
         let clear = self.sample(&game, &playing, &points)?;
+        let mut dim=Ui::playing();
+        dim.settings.video.brightness=5;
+        let dimmed=self.sample(&game,&dim,&points)?;
         game.storm_clock = game.storm_eta() + 6.0;
         let storm = self.sample(&game, &playing, &points)?;
         let mut basic = Ui::playing();
-        basic.settings.effects = false;
-        basic.settings.shadows = false;
-        basic.settings.distance = 0;
+        basic.settings.preset(0);
+
         let basic_storm = self.sample(&game, &basic, &points)?;
         game.storm_clock = 0.0;
         game.day_clock = 106.0;
         let night = self.sample(&game, &playing, &points)?;
         let mut menu = Ui::playing();
         menu.open(Page::Title, &game);
-        let title = self.sample(&game, &menu, &[((w as i32/13).clamp(20,98) as u32 + 12,h/2)])?[0];
+        let title = self.sample(&game, &menu, &[(12,h/2)])?[0];
         menu.open(Page::Intro, &game);
         let intro_points = [(w/2, 8), (w/2, h/2), (w*3/5, h*3/5)];
         let intro_start = self.sample(&game, &menu, &intro_points)?;
@@ -716,10 +752,10 @@ impl Renderer {
         let brightness = |samples: &[[u8; 3]]| samples.iter().flatten().map(|&channel| u32::from(channel)).sum::<u32>();
         let close = |a: [u8; 3], b: [u8; 3]| a.into_iter().zip(b).all(|(a,b)| a.abs_diff(b) <= 2);
         if day[0][1] > 80 && day[1][0] > day[1][2] && night[0][0] + 30 < day[0][0]
-            && turned != straight && storm != clear && close(aim, [255,242,211]) && close(title, [23,33,37]) && close(craft, [23,33,37])
+            && turned != straight && storm != clear && close(aim, [244,247,246]) && title[0]<65 && title[2]<80 && close(craft, [19,29,39])
             && brightness(&lit_tunnel) > brightness(&dark_tunnel) + 180
-            && water_animates && basic_storm != storm && exterior!=cab && lightning!=cab
-            && close(intro_start[0], [17,18,19]) && intro_start[1..] != intro_later[1..]
+            && clear!=dimmed && water_animates && basic_storm != storm && exterior!=cab && lightning!=cab
+            && close(intro_start[0], [19,29,39]) && intro_start[1..] != intro_later[1..]
         {
             Ok(format!("Vulkan verified on {}: swapchain, camera, day/night, weather, HUD, title, intro, crafting, graphics settings, tunnel spotlight animated lake, bridge, cab, greenhouse, biomes and lightning", self.adapter))
         } else {

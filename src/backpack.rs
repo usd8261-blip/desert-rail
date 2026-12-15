@@ -41,27 +41,49 @@ pub(crate) fn inspect(s:&mut Scene,g:&Game){
     }
     for v in &mut s.vertices[start..]{v.color[3]=2.;}
 }
-fn road_hud(dc:Handle,w:i32,h:i32,g:&Game)->bool{
+fn road_hud(dc:Handle,w:i32,h:i32,g:&Game,cfg:&crate::settings::Settings)->bool{
     let r=&g.road;
     if r.panel==1 {
         let counts=[g.food,g.water,g.wood,g.metal,g.cans,g.ammo,r.cells];
         let wide=(w/3).clamp(150,300);
-        rect(dc,0,0,wide+32,h,INK);label(dc,19,17,22,GOLD,"Рюкзак");
+        tile(dc,12,12,wide+12,h-24,16,INK);
+        label(dc,30,22,23,WHITE,"Рюкзак");
+        let taken=counts.iter().filter(|n|**n>0).count();
+        label(dc,wide-37,30,14,COOL,&format!("{taken} / 7"));
         for (i,&id) in r.order.iter().enumerate(){
             let (x,y,b,d)=crate::game::Road::cell(w,h,i);
-            rect(dc,x,y,b,d,if r.selected==i {[51,88,84]}else{[34,47,51]});
-            label(dc,x+10,y+6,15,WHITE,ITEMS[id as usize]);
-            label(dc,x+b-47,y+6,15,GOLD,&format!("{}",counts[id as usize]));
+            let chosen=r.selected==i;
+            let hover=(x..x+b).contains(&r.pointer.0) && (y..y+d).contains(&r.pointer.1);
+            let c=if chosen{INK}else if counts[id as usize]==0{MUTED}else{WHITE};
+            tile(dc,x+6,y,b-8,d-3,9,if chosen{GOLD}else if hover{RULE}else{RAISED});
+            let mid=y+(d-3)/2;
+            tile(dc,x+15,mid-11,23,22,6,if chosen{[249,198,134]}else{INK});
+            centered(dc,x+26,mid-9,13,if chosen{INK}else{MUTED},&format!("{}",i+1));
+            fit(dc,x+47,mid-10,b-99,15,c,ITEMS[id as usize]);
+            let n=format!("{}",counts[id as usize]);
+            label(dc,x+b-label_width(dc,16,&n)-17,mid-11,16,c,&n);
         }
-        rect(dc,0,h-40,w,40,INK);label(dc,15,h-30,14,WHITE,"ЛКМ  Переместить стопку или вращать модель    ·    I  Закрыть");
-        label(dc,wide+57,24,20,WHITE,ITEMS[r.order[r.selected] as usize]);
-        label(dc,wide+57,56,15,GOLD,&format!("J  Фонарь {:.0}%    K  Заменить батарейку",r.charge));
+        let sx=wide+54;
+        label(dc,sx,27,13,COOL,"ОСМОТР ПРЕДМЕТА");
+        label(dc,sx,48,27,WHITE,ITEMS[r.order[r.selected] as usize]);
+        if counts[r.order[r.selected] as usize]==0{label(dc,sx,86,14,GOLD,"Образец · в рюкзаке нет");}
+        label(dc,30,h-67,14,COOL,&format!("Фонарь   {:.0}%   ·   АКБ   {}",r.charge,r.cells));
+        label(dc,30,h-44,13,MUTED,&cfg.hint("I   Закрыть"));
+        let info=if r.net==2{"Y   Передать предмет"}else if r.net==1{"N   На пол или в рюкзак     Y   Передать"}else{"N   Положить на пол вагона или подобрать"};
+        fit(dc,sx,h-73,w-sx-20,15,WHITE,&cfg.hint(info));
+        fit(dc,sx,h-45,w-sx-20,14,MUTED,"ЛКМ   Перетащить стопку или повернуть модель");
         if let Some(i)=r.drag{let(x,y)=r.pointer;rect(dc,x,y,138,29,IRON);label(dc,x+6,y+4,15,GOLD,ITEMS[r.order[i] as usize]);}
         return true;
     }
     if r.panel==2{
-        rect(dc,0,0,w,h,INK);
-        label(dc,22,18,21,GOLD,"Схема линии    ·    Tab  Закрыть");
+        rect(dc,0,0,w,h,[7,14,21]);
+        let width=(w-50).min(920);
+        let x=(w-width)/2;let y=(h-566).max(28)/2;
+        let height=h-2*y;
+        tile(dc,x,y,width,height,18,[19,29,39]);
+        mark(dc,x+24,y+22);
+        label(dc,x+76,y+20,26,WHITE,"Схема линии");
+        label(dc,x+width-128,y+29,14,MUTED,&cfg.hint("Tab   Закрыть"));
         let here=g.origin()+g.train as i64;
         let base=here.div_euclid(4560)*4560;
         let mut stops=vec![(base+144,"Город"),(base+793,"Тоннель"),(base+1040,"Вокзал"),(base+1440,"Бункер"),(base+1696,"Затопленная деревня"),(base+1960,"Больница"),(base+2230,"Мирный · торговля"),(base+2424,"Блокпост"),(base+3320,"Нефтебаза")];
@@ -71,31 +93,41 @@ fn road_hud(dc:Handle,w:i32,h:i32,g:&Game)->bool{
         }
         stops.extend([(base+1196,"Мост"),(base+3073,"Тоннель"),(base+3476,"Мост"),(here,"Ваш поезд")]);
         stops.sort_by_key(|s|s.0);
-        let x=w/2;rect(dc,x,58,4,h-105,[117,144,141]);
+        let end=base+4560;
+        label(dc,x+76,y+53,14,MUTED,&format!("Участок   {:.2}   —   {:.2} км",base as f32/1000.,end as f32/1000.));
+        gauge(dc,x+27,y+89,width-54,(here-base) as f32/4560.,COOL);
+        let rows=stops.len().div_ceil(2);
+        let step=(height-176)/rows as i32;
+        let col=(width-64)/2;
         for (k,(d,title)) in stops.iter().enumerate(){
-            let y=64+((h-138) as usize*k/stops.len()) as i32;
-            let tx=if k%2==0{x+24}else{x-258};
-            rect(dc,x-5,y+5,14,14,if *title=="Ваш поезд"{[111,255,170]}else if *d<here{IRON}else{GOLD});
-            label(dc,tx,y,15,if *title=="Ваш поезд"{[111,255,170]}else{WHITE},&format!("{:.2}  {}",*d as f32/1000.,title));
+            let a=x+28+(k/rows) as i32*(col+10);
+            let b=y+115+(k%rows) as i32*step;
+            let current=*title=="Ваш поезд";
+            let color=if current{COOL}else if *d<here{MUTED}else{GOLD};
+            if current{tile(dc,a,b,col-6,step-3,8,[32,65,68]);}
+            if k%rows!=rows-1 && k+1<stops.len(){rect(dc,a+17,b+step/2,2,step,RULE);}
+            tile(dc,a+12,b+step/2-6,12,12,6,color);
+            tile(dc,a+15,b+step/2-3,6,6,3,if current{COOL}else{INK});
+            fit(dc,a+34,b+step/2-10,74,14,color,&format!("{:.2}",*d as f32/1000.));
+            fit(dc,a+115,b+step/2-11,col-126,16,if current{COOL}else if *d<here{MUTED}else{WHITE},title);
         }
-        label(dc,18,h-46,17,GOLD,&format!("Поезд {:.2} км   ·   До ближайшей сцепки {}",here as f32/1000.,if g.clearance().is_finite(){format!("{:.0} м",g.clearance())}else{"—".into()}));
+        rect(dc,x+28,y+height-56,width-56,1,RULE);
+        label(dc,x+28,y+height-40,16,COOL,&format!("Поезд   {:.2} км",here as f32/1000.));
+        if g.clearance().is_finite(){label(dc,x+width-242,y+height-40,15,GOLD,&format!("До сцепки   {:.0} м",g.clearance()));}
         return true;
     }
     if r.dream>0.{
         rect(dc,0,0,w,64,[19,10,14]);rect(dc,0,h-128,w,128,[19,10,14]);
         let line=if r.dream>2.6{"Пап, ты же обещал в пятницу…"}else{"За окном пустая платформа. Кто стучит в стекло?"};
         label(dc,(w-label_width(dc,19,line))/2,h-95,19,[226,171,140],line);
-        label(dc,w/2-62,h-56,15,WHITE,"X  Проснуться");return true;
+        label(dc,w/2-62,h-56,15,WHITE,&cfg.hint("X  Проснуться"));return true;
     }
-    if r.net==2{rect(dc,12,12,520,36,INK);label(dc,22,18,16,WHITE,"Пассажир · E выйти / сесть / взять · Q осмотр · Esc выйти из сети");}
-    if !g.aboard && g.road.net==0 && !g.resting && g.notice_time<=0. && w>850 {
-        label(dc,18, h-66,14,GOLD,"I  Рюкзак    Tab  Карта    J  Фонарь    K  Батарейка");
+    if r.lamp{
+        let text=format!("Фонарь   {:.0}%    /    АКБ   {}",r.charge,r.cells);
+        tile(dc,16,if r.net==0{h-94}else{h-151},186,28,8,INK);
+        label(dc,27,if r.net==0{h-89}else{h-146},14,COOL,&text);
     }
-    if r.lamp || r.net!=0{
-        rect(dc,w/2-148,h-154,296,26,INK);
-        label(dc,w/2-141,h-149,14,GOLD,&format!("Фонарь {:.0}% · АКБ {}   {}",r.charge,r.cells,if r.net==0{String::new()}else{format!("Сеть {}/4",r.peers.len()+1)}));
-    }
-    if g.aboard && g.cab && w>=800{
+    if cfg.video.mirrors && g.aboard && g.cab && w>=800{
         for x in [w/2-w/5-6,w/2+6]{rect(dc,x,84,w/5,3,GOLD);}
     }
     false

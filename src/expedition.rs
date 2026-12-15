@@ -25,6 +25,7 @@ impl Game {
         format!("{} · {:.0} м",NAMES[i],((if self.aboard {self.train_x()}else{self.x})-40.).hypot(z-c))
     }
     pub(super) fn site_wall(&self,x:f32,z:f32)->bool{
+        if self.city_block(x,z).is_some(){return self.indoor_wall(x,z);}
         if x<14. || x>76. {return false;}
         let (_,i,c)=self.site(z);let a=x-40.;let b=(z-c).abs();
         if b>36. {return false;}
@@ -65,9 +66,10 @@ impl Game {
         }
     }
     pub(super) fn roof(&self,x:f32,z:f32)->Option<f32>{
-        self.wagon_centers(z,4.).find_map(|(c,w,_)|{
+        self.wagon_centers(z,4.).find_map(|(c,w,i)|{
             let (a,b)=self.carriage_local(x,z,c);
             if a.abs()>1.48 || b.abs()>match w{Wagon::Greenhouse=>2.4,Wagon::Workshop=>2.7,_=>3.06}{return None;}
+            if self.road.field.mods.get(&i).is_some_and(|m|m&1!=0){return Some(4.16);}
             Some(cover(w)?-if w==Wagon::Greenhouse{0.36*a.abs()}else{0.14*a*a})
         })
     }

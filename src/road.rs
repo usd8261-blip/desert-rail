@@ -1,5 +1,6 @@
 #[derive(Default)]
 pub struct Road {
+    pub field:Field,
     pub charge:f32,pub cells:u32,pub lamp:bool,pub reserve:f32,pub order:Vec<u8>,pub quest:u8,
     pub broken:HashSet<i64>,pub shards:Vec<[f32;7]>,pub shut:bool,pub opened:bool,pub cracked:bool,
     pub door:f32,pub window:f32,pub board:f32,pub start:[f32;5],pub dream:f32,pub ghost:f32,pub ghost_day:u32,
@@ -26,7 +27,22 @@ impl Road{
 #[derive(Clone,Copy)]
 pub struct Tower {pub a:f32,pub b:f32,pub floors:i32,pub id:i64,pub x:f32,pub z:f32}
 impl Game {
+    pub fn city_block(&self,x:f32,z:f32)->Option<Tower>{
+        if !(33.5..119.).contains(&x){return None;}
+        let (p,i,c)=self.site(z);
+        if i!=0{return None;}
+        let col=((x-40.)/18.).round() as i64;
+        let row=((z-c).abs()/24.).floor() as i64;
+        if col>4 || row>2 || (row==0 && col<2){return None;}
+        let id=p*1000+200+col*100+row*20+if z>c{10}else{0};
+        let seed=mix_seed(self.loot_seed^id as u64);
+        if seed%7==0{return None;}
+        let cx=40.+col as f32*18.;let cz=c+(z-c).signum()*(12.+row as f32*24.);
+        let (a,b)=(x-cx,z-cz);
+        (a.abs()<6.32 && b.abs()<5.32).then_some(Tower{a,b,x:cx,z:cz,floors:3+(seed%8) as i32,id})
+    }
     pub fn tower_at(&self,x:f32,z:f32)->Option<Tower>{
+        if let Some(t)=self.city_block(x,z){return Some(t);}
         if !(33.5..64.5).contains(&x){return None;}
         let (p,i,c)=self.site(z);
         if i!=0 && i!=4{return None;}
@@ -74,6 +90,7 @@ impl Game {
         self.zombies.iter().any(|m|m.y>3.32 && (m.z-if self.aboard{self.train}else{self.z}).abs()<24. && self.roof(m.x,m.z).is_some())
     }
     fn road_tick(&mut self,dt:f32){
+        self.field_tick(dt);
         let z=if self.aboard{self.train}else{self.z};
         self.road.haven=(2230+4560*((self.origin+z.floor() as i64+50).div_euclid(4560).max(0))-self.origin) as f32;
         let r=&mut self.road;
@@ -121,6 +138,15 @@ impl Game {
         for j in 0..34{let a=j as f32*2.4;self.road.shards.push([x,y,z,1.8*a.sin(),a.cos()+1.,2.*(a*7.).sin(),floor+0.04]);}
     }
     pub fn road_hint(&self)->Option<String>{
+        if self.road.net!=2 && !self.aboard{
+            let (x,z)=self.garage();
+            if self.road.field.driving{return Some("W/S  Ехать · 8  Выйти".into());}
+            if (self.x-x).hypot(self.z-z)<3.{return Some(if self.road.field.car.is_some(){"8  Сесть в машину"}else{"8  Ремонт · 4 металла"}.into());}
+            if self.road.field.fire.is_some_and(|(x,z)|(self.x-x).hypot(self.z-(z-self.origin as f64) as f32)<3.){
+                return Some(if self.road.field.cook>0.{format!("Готовится · {:.0} с",self.road.field.cook.ceil())}else{"3  Приготовить еду".into()});
+            }
+            if self.houses_near(self.z,4.).any(|h|h.kind()==SiteKind::House && (self.x-h.x+h.x.signum()*3.2).hypot(self.z-h.z)<2.6){return Some("4  Баррикада у двери".into());}
+        }
         if !self.aboard {
             if let Some(t)=self.tower_at(self.x,self.z){
                 let k=(self.y/3.).round() as i32;

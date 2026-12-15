@@ -19,9 +19,10 @@ unsafe extern "system" {
 
 pub(crate) type Color = [u8; 3];
 pub(crate) type Vertex = [f32; 3];
-const INK: Color = [27, 35, 38];
-const WHITE: Color = [255, 242, 211];
-const GOLD: Color = [249, 183, 81];
+include!("design.rs");
+const INK: Color = [16, 25, 34];
+const WHITE: Color = [244, 247, 246];
+const GOLD: Color = [255, 171, 90];
 
 fn rgb([r, g, b]: Color) -> u32 { u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16) }
 
@@ -30,6 +31,8 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 }
 
 pub(crate) fn rect(dc: Handle, x: i32, y: i32, w: i32, h: i32, color: Color) {
+    if w<=0 || h<=0{return;}
+    if color==INK && h>20 && w>70 {tile(dc,x,y,w,h,9,color);return;}
     unsafe {
         let brush = CreateSolidBrush(rgb(color));
         FillRect(dc, &Rect { left: x, top: y, right: x + w, bottom: y + h }, brush);
@@ -39,7 +42,7 @@ pub(crate) fn rect(dc: Handle, x: i32, y: i32, w: i32, h: i32, color: Color) {
 
 fn with_font<T>(dc: Handle, size: i32, draw: impl FnOnce() -> T) -> T {
     unsafe {
-        let font = CreateFontW(-size, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+        let font = CreateFontW(-size, 0, 0, 0, if size>=26{800}else if size<15{500}else{600}, 0, 0, 0, 1, 0, 0, 4, 0, wide("Segoe UI").as_ptr());
         let old = SelectObject(dc, font);
         let result = draw();
         SelectObject(dc, old);
@@ -385,7 +388,7 @@ fn draw_tunnel(scene: &mut Scene, tunnel: Tunnel, blocked: bool) {
 }
 
 include!("landmarks.rs");
-fn draw_lake(scene: &mut Scene, lake: Lake) {
+fn draw_lake(scene: &mut Scene, lake: Lake,game:&Game) {
     let shore = |step: i32, radius: f32, y| {
         let angle = step as f32 * std::f32::consts::TAU / 48.0;
         let irregular = 1.0 + 0.035 * (angle * 5.0).sin() + 0.018 * (angle * 9.0).cos();
@@ -403,7 +406,13 @@ fn draw_lake(scene: &mut Scene, lake: Lake) {
                 shore(step+1,b,0.064),shore(step+1,a,0.064)];
             scene.face(&points[..if ring==0 {3} else {4}], [67,116,105]);
         }
-        for vertex in &mut scene.vertices[start..] { vertex.color[3] = 3.0; }
+        if game.biome(lake.z)==4 {
+            let broken=game.road.field.hole==Some(game.origin()+lake.z.round() as i64);
+            for v in &mut scene.vertices[start..]{
+                if broken && lake.depth(v.position[0],v.position[2])<0.68{v.color[3]=3.;}
+                else{v.color=[0.58,0.78,0.84,0.];}
+            }
+        }else{for vertex in &mut scene.vertices[start..] { vertex.color[3] = 3.0; }}
     }
     for step in [4, 5, 6, 12, 14, 18, 19, 24, 27, 31, 32, 40, 42, 43] {
         let [x, _, z] = shore(step, 1.04, 0.0);
@@ -457,7 +466,7 @@ fn landscape(scene: &mut Scene, game: &Game, distance: f32) {
     use terrain::{Row, STEP, roll};
     let [x,_,z] = scene.eye;
     let (cx,cz) = ((x/STEP).floor() as i32,(z/STEP).floor() as i32);
-    let radius = (distance.min(216.)/STEP).ceil() as i32;
+    let radius = ((if distance>270. {distance+2.*STEP}else{distance.min(216.)})/STEP).ceil() as i32;
     let sites: Vec<_> = game.houses_near(z,130.).collect();
     let mut row = Row::new(game,cz-radius);
     for j in cz-radius..cz+radius {
@@ -544,7 +553,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
     let section = (at / 4.0).floor() as i32;
     let forks: Vec<_> = game.forks_near(at, distance + 20.0).collect();
     let sections = (distance / 4.0).ceil() as i32;
-    for i in section - sections / 2..section + sections {
+    for i in section - sections - 1..section + sections + 2 {
         let z = i as f32 * 4.0;
         let start = z - 2.0;
         let end = z + 2.0;
@@ -577,14 +586,14 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
         };
         scene.block([-3.0,1.45,fork.start-7.09], [0.90,0.17,0.08], indicator);
     }
-    for station in game.stations_near(at, distance.min(260.0)) {
+    for station in game.stations_near(at, distance) {
         draw_station(scene, station, game.station_open(station), game.station_has_cache(station));
     }
     if let Some(tunnel) = game.tunnel_near(at, distance) {
         draw_tunnel(scene, tunnel, game.tunnel_blocked(tunnel));
     }
-    if let Some(lake) = Lake::near(game.origin(), at, distance.min(210.0)) {
-        draw_lake(scene, lake);
+    if let Some(lake) = Lake::near(game.origin(), at, distance) {
+        draw_lake(scene, lake,game);
     }
 
     landscape(scene, game, distance);
@@ -759,7 +768,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
         draw_horse(scene, game.x, game.y, game.z, game.yaw, game.horse_stride);
     }
     for zombie in &game.zombies { draw_zombie(scene, zombie); }
-    for (z, wagon, index) in game.wagon_centers(at, distance.min(220.0)) {
+    for (z, wagon, index) in game.wagon_centers(at, distance) {
         let span=game.gangway(z,index);
         scene.on_track(span.x,span.z,span.yaw,1.,|scene| draw_gangway(scene,span.length,index==0));
         scene.on_track(game.track_x(z), z, game.track_yaw(z), TRAIN_WIDTH_SCALE, |scene| {
@@ -767,6 +776,7 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
             let start=scene.vertices.len();
             draw_wagon(scene,wagon,if wagon==Wagon::Spotlight {game.spotlight().is_some()} else {game.lit()},game.trim);
             car_details(scene,game,wagon,index);
+            fittings(scene,game,index,wagon);
             if wagon==Wagon::Greenhouse { garden_model(scene,game.crops.get(&index).copied()); }
             if game.lit() {
                 scene.emissive=true;
@@ -788,11 +798,20 @@ pub(crate) fn scenery(scene: &mut Scene, game: &Game, distance: f32) {
         });
     }
     scene.on_track(game.train_x(), game.train, game.track_yaw(game.train), TRAIN_WIDTH_SCALE, |scene|draw_locomotive(scene,game));
-    journey_scenery(scene,game);
+    journey_scenery(scene,game,distance);
     wayside(scene,game);
-    landmarks(scene,game);
+    landmarks(scene,game,distance);
     road_world(scene,game);
-    if !game.aboard && !game.dead() && game.furniture_edit.is_none() { draw_weapon(scene, game); }
+    if !game.aboard && !game.dead() && game.furniture_edit.is_none() && !game.road.field.driving {
+        let f=&game.road.field;
+        if f.reach>0.{
+            let v=(f.reach*std::f32::consts::PI/0.46).sin();
+            let mut arm=Model::new(scene,[game.x,game.eye_height(),game.z],game.yaw,game.pitch);
+            let palm=[0.26-v*0.21,-0.5+v*0.38,0.35+v*0.38];
+            arm.limb([0.42,-0.58,0.18],palm,[0.105,0.11],[0.068,0.064],if f.snow>0.35{[173,185,173]}else if f.mud>0.35{BROWN}else{[69,93,76]});
+            arm.limb(palm,[palm[0],palm[1]+0.03,palm[2]+0.17],[0.064,0.061],[0.058,0.04],[195,138,98]);
+        }else{draw_weapon(scene,game);}
+    }
 }
 
 include!("road_art.rs");
@@ -1664,20 +1683,38 @@ fn model_geometry_is_finite() {
     }
 }
 
-pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
+pub(crate) fn hud(dc: Handle, width: i32, height: i32, game: &Game, menu: &Ui) {
+    let (w,h)=canvas(width,height);
+    unsafe {
+        SetMapMode(dc,8);
+        SetWindowExtEx(dc,w,h,std::ptr::null_mut());
+        SetViewportExtEx(dc,width,height,std::ptr::null_mut());
+    }
+    let profile=if menu.profile==0{"Авто"}else{crate::game::crew::NAMES[menu.profile as usize]};
     if let Some(value)=&menu.direct{
         let guest=menu.page==Page::Title;
-        let (x,y)=(w/2-260,h/2-112);
-        rect(dc,x,y,520,224,INK);
-        rect(dc,x,y,520,3,GOLD);
-        label(dc,x+22,y+17,25,GOLD,if guest{"Войти в рейс по IP"}else{"Открыть рейс по IP"});
-        label(dc,x+22,y+56,17,[207,223,215],if guest{"IPv4 ведущего и код через пробел"}else{"Ваш IPv4 в Radmin VPN или другой виртуальной сети"});
-        rect(dc,x+22,y+86,476,44,[41,59,61]);
-        label(dc,x+33,y+94,23,[241,236,215],&format!("{value}_"));
-        if menu.vpn_error.is_empty(){
-            label(dc,x+22,y+143,16,[159,194,183],if guest{"Пример   26.12.34.56 123456"}else{"Код появится после запуска. Играйте с друзьями."});
-        }else{label(dc,x+22,y+143,16,[255,146,117],&menu.vpn_error);}
-        label(dc,x+22,y+184,16,GOLD,"Enter   подтвердить       Del   очистить       Esc   назад");
+        let (x,y)=(w/2-260,h/2-158);
+        let (ip,pin)=value.split_once(' ').unwrap_or((value,""));
+        let second=value.contains(' ');
+        rect(dc,0,0,w,h,[7,14,21]);
+        tile(dc,x,y,520,316,16,[19,29,39]);
+        label(dc,x+22,y+17,25,GOLD,if guest{"Войти в рейс"}else{"Создать сервер"});
+        label(dc,x+383,y+23,15,[150,184,179],"UDP 38572");
+        label(dc,x+22,y+63,15,WHITE,if guest{"IPv4 ведущего"}else{"Ваш IPv4 в VPN"});
+        label(dc,x+327,y+63,15,WHITE,"Пароль · 6 цифр");
+        for (left,width,active,text) in [(22,291,!second,ip),(327,171,second,pin)]{
+            tile(dc,x+left,y+87,width,43,9,RAISED);
+            if active{rect(dc,x+left+7,y+128,width-14,2,GOLD);}
+            let s=if active{format!("{text}_")}else if !guest && text.is_empty(){"Авто".into()}else{text.into()};
+            label(dc,x+left+10,y+96,20,WHITE,&s);
+        }
+        let choice=if guest{format!("F4   Позывной и одежда     ·     {profile}")}else{format!("F1   Мест вместе с ведущим     ·     {} / 4",menu.seats)};
+        label(dc,x+22,y+148,18,GOLD,&choice);
+        label(dc,x+22,y+185,15,[163,202,192],if guest{"Выбери прежний позывной, чтобы вернуть вещи."}else{"Оставь пароль пустым для автоматического выбора."});
+        label(dc,x+22,y+207,15,[163,202,192],"Tab или пробел — к паролю. Только для доверенной сети.");
+        label(dc,x+22,y+235,16,[255,146,117],&menu.vpn_error);
+        rect(dc,x+22,y+264,476,1,[70,99,94]);
+        label(dc,x+22,y+278,16,GOLD,"Enter   подтвердить       Del   очистить       Esc   назад");
         return;
     }
     if menu.village_scene.is_some() {
@@ -1689,39 +1726,39 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     }
     if menu.page != Page::Playing {
         ui::draw(dc, w, h, game, menu);
-        if menu.page==Page::Title {label(dc,16,h-25,14,GOLD,"F7  Поиск в LAN     F9  Войти по IP / VPN");}
+        if menu.page==Page::Title && h>558 {label(dc,25,h-36,14,MUTED,&format!("F7   Поиск в LAN       F4   Позывной и одежда   /   {profile}"));}
         if menu.page==Page::Pause && game.road.net==0 {label(dc,16,h-25,14,GOLD,"В игре   F6  Открыть LAN     F9  Открыть по IP / VPN");}
         return;
     }
 
-    if road_hud(dc,w,h,game){return;}
+    if menu.help{shortcuts(dc,w,h,&menu.settings);return;}
+    let cfg=&menu.settings;
+    if road_hud(dc,w,h,game,cfg){return;}
+    if game.road.net!=0{crew_hud(dc,w,h,game,cfg);}
+    if game.road.field.ice>0.{label(dc,w/2-110,h/2+45,22,GOLD,"Тонкий лёд! К берегу!");}
     if !menu.room.is_empty(){
         rect(dc,w/2-178,80,356,28,INK);
         label(dc,w/2-170,85,15,GOLD,&menu.room);
     }
-    if let Some(i)=game.yard { yard_panel(dc,w,h,game,i); return; }
+    if let Some(i)=game.yard { yard_panel(dc,w,h,game,i,cfg); return; }
     if let Some(i)=game.door_near(){
         rect(dc,16,218,191,26,INK);
-        label(dc,23,222,14,GOLD,if game.closed.contains_key(&i) {"F  Открыть дверь"} else {"F  Закрыть дверь"});
+        fit(dc,23,222,178,14,GOLD,&cfg.hint(if game.closed.contains_key(&i) {"F  Открыть дверь"} else {"F  Закрыть дверь"}));
     }
-    let panel_edge = [74, 94, 90];
-    let dim = [175, 193, 184];
-    let vitals_width = 192.min((w - 24).max(1));
-    rect(dc, 16, 16, vitals_width, 132, INK);
-    rect(dc, 16, 16, vitals_width, 2, panel_edge);
-    for (row, name, value, color) in [
-        (0, "Здоровье", game.health, [225,128,112]),
-        (1, "Сытость", game.hunger, [233,176,107]),
-        (2, "Вода", game.thirst, [129,201,211]),
-    ] {
-        let y = 25 + row * 21;
-        label(dc, 27, y, 14, dim, name);
-        rect(dc, 101, y + 6, 94, 5, [64,73,71]);
-        rect(dc, 101, y + 6, (value * 0.94) as i32, 5, color);
+    let dim=MUTED;
+    let compact=w<900 || h<580;
+    let vitals_width=if compact{178}else{216};
+    tile(dc,16,16,vitals_width,if compact{114}else{132},13,INK);
+    for (i,(name,v,c)) in [("Здоровье",game.health,[255,125,109]),("Сытость",game.hunger,GOLD),("Вода",game.thirst,[107,200,249])].into_iter().enumerate(){
+        let y=27+i as i32*23;
+        tile(dc,29,y+5,7,7,4,c);
+        label(dc,43,y,13,WHITE,name);
+        gauge(dc,111,y+6,vitals_width-138,v/100.,c);
+        if !compact{label(dc,196,y,12,dim,&format!("{v:.0}"));}
     }
-    rect(dc, 27, 88, 169, 1, panel_edge);
-    label(dc, 27, 95, 14, WHITE, &format!("1  Еда {}    2  Вода {}", game.food, game.water));
-    label(dc, 27, 120, 13, dim, &format!("Доски {}    Металл {}", game.wood, game.metal));
+    rect(dc,30,96,vitals_width-28,1,RULE);
+    fit(dc,30,102,vitals_width-24,14,WHITE,&format!("{}  Еда {}     {}  Вода {}",cfg.binding(4),game.food,cfg.binding(5),game.water));
+    if !compact{fit(dc,30,123,vitals_width-24,13,dim,&format!("Доски  {}     Металл  {}",game.wood,game.metal));}
     let condition = if game.fuel_leak() && game.engine_fault().is_some() {
         format!("Поезд {:.0}% · Перегрев, течь", game.condition)
     } else if game.fuel_leak() {
@@ -1735,39 +1772,35 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     } else if game.reserve_water > 0 {
         format!("Поезд {:.0}%  ·  В цистерне {}", game.condition, game.reserve_water)
     } else { format!("Поезд {:.0}%", game.condition) };
-    let dash_x = (w - 254).max(16);
-    let dash_y = (h - 195).max(156);
-    rect(dc, dash_x, dash_y, 238, 137, INK);
-    rect(dc, dash_x, dash_y, 238, 2, GOLD);
-    label(dc, dash_x + 12, dash_y + 7, 31, WHITE, &format!("{:.0}", game.speed * 3.6));
-    label(dc, dash_x + 12, dash_y + 43, 13, dim, "КМ/Ч");
-    label(dc, dash_x + 110, dash_y + 13, 17, WHITE, &format!("{:.2} км", game.distance() as f64 / 1000.0));
-    label(dc, dash_x + 110, dash_y + 39, 15, GOLD, &format!("Топливо {:.1} л", game.fuel));
-    rect(dc, dash_x + 12, dash_y + 64, 214, 4, [64,73,71]);
-    rect(dc, dash_x + 12, dash_y + 64, (214.0 * (game.fuel / 28.0).clamp(0.0, 1.0)) as i32, 4, GOLD);
-    label(dc, dash_x + 12, dash_y + 77, 14, if game.engine_fault().is_some() || game.fuel_leak() { GOLD } else { WHITE }, &condition);
-    label(dc, dash_x + 12, dash_y + 109, 13, dim, &format!("Канистры {}    Вагоны {}", game.cans, game.wagons.len()));
-
-    if let Some(house) = game.next_house() {
-        rect(dc, 16, 160, 192, 51, INK);
-        let side = if house.x > 0.0 { "справа" } else { "слева" };
-        let distance = house.z - game.train;
-        let hint = if distance.abs() < 8.0 { format!("Рядом, {side}") } else {
-            format!("{side} · {:.0} м {}", distance.abs(), if distance < 0.0 { "назад" } else { "" })
-        };
-        label(dc, 27, 165, 15, WHITE, house.kind().label());
-        label(dc, 27, 187, 14, dim, &hint);
+    let dash_x=w-274;
+    let dash_y=h-172;
+    let region=game.biome(if game.aboard {game.train}else{game.z});
+    let climate=if game.storm()>0.{"Буря"}else if region==4 {"Снег"} else if game.rain()>0.1 {"Гроза"} else if game.day_clock<10. || game.day_clock>154. {"Туман"} else {"Ясно"};
+    tile(dc,dash_x,dash_y,258,156,15,INK);
+    dial(dc,dash_x+56,dash_y+58,game.speed*3.6);
+    let dx=dash_x+111;
+    fit(dc,dx,dash_y+13,135,21,WHITE,&format!("{:.2} км",game.distance() as f64/1000.));
+    fit(dc,dx,dash_y+45,135,15,GOLD,&format!("Топливо  {:.1} л",game.fuel));
+    gauge(dc,dx,dash_y+70,129,game.fuel/50.,GOLD);
+    rect(dc,dash_x+16,dash_y+101,226,1,RULE);
+    fit(dc,dash_x+16,dash_y+108,226,14,if game.engine_fault().is_some() || game.fuel_leak(){[255,133,109]}else{COOL},&condition);
+    fit(dc,dash_x+16,dash_y+130,226,13,dim,&format!("Канистры  {}      Вагоны  {}",game.cans,game.wagons.len()));
+    if let Some(house)=game.next_house(){
+        let y=if compact{138}else{156};
+        let d=house.z-game.train;
+        tile(dc,16,y,vitals_width,54,10,INK);
+        tile(dc,29,y+13,4,28,2,COOL);
+        fit(dc,43,y+6,vitals_width-36,15,WHITE,house.kind().label());
+        fit(dc,43,y+28,vitals_width-36,13,dim,&format!("{}  /  {:.0} м {}",if house.x>0.{"Справа"}else{"Слева"},d.abs(),if d<0.{"назад"}else{""}));
     }
-
-    let meter_x = (w - 274).max(16);
-    rect(dc, meter_x, 16, 258, 49, INK);
-    rect(dc, meter_x, 16, 258, 2, panel_edge);
+    let meter_x=w-274;
+    tile(dc,meter_x,16,258,59,12,INK);
     let minutes = (360 + (game.day_clock / DAY_LENGTH * 1440.0) as u32) % 1440;
     let phase = if game.is_night() { "Ночь" } else if game.darkness() == 0.0 { "День" }
         else if game.day_clock > 120.0 { "Рассвет" } else { "Сумерки" };
-    label(dc, meter_x + 13, 20, 17, WHITE,
-        &format!("{phase} {}  ·  {:02}:{:02}", game.day, minutes / 60, minutes % 60));
-    label(dc, meter_x + 13, 43, 13, dim, &format!("Патроны {}", game.ammo));
+    fit(dc,meter_x+14,23,151,17,WHITE,&format!("{phase} {}  ·  {:02}:{:02}",game.day,minutes/60,minutes%60));
+    fit(dc,meter_x+170,26,82,13,GOLD,&format!("Патроны {}",game.ammo));
+    label(dc,meter_x+15,49,14,dim,&format!("{}    ·    {climate}",["Пустыня","Лес","Каньон","Болота","Снежные горы"][region]));
     if game.hurt_flash > 0.0 {
         let red = [189,73,55];
         rect(dc, 0, 0, w, 4, red);
@@ -1793,58 +1826,55 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     }
 
 
-    if game.aboard {
-        rect(dc,16,218,206,100,INK);
-        label(dc,26,223,14,GOLD,&format!("АКБ {:.0}% · {}",game.battery,if game.generator {"Ген. вкл"}else{"Ген. выкл"}));
-        label(dc,26,246,13,WHITE,"C Кабина   G Генератор");
-        label(dc,26,268,13,WHITE,if game.lit() {"L Свет вкл   M Канал"}else{"L Свет выкл   M Канал"});
-        label(dc,26,290,13,WHITE,"P / O  Цвет    B  Состав");
-        if game.cab {
-            rect(dc,16,321,206,51,INK);
-            label(dc,26,325,14,GOLD,&format!("Котёл {:.1} бар",game.pressure));
-            label(dc,26,347,13,WHITE,if game.throttle>0. {"Тяга"} else if game.throttle<0. {"Торможение"} else {"Свободный ход"});
-        }
+    if game.aboard && game.road.net!=2{
+        let y=if compact{200}else{218};
+        tile(dc,16,y,vitals_width,if game.cab{79}else{56},10,INK);
+        fit(dc,29,y+8,vitals_width-25,14,COOL,&format!("АКБ  {:.0}%   ·   {}",game.battery,if game.generator{"Зарядка"}else{"Генератор выкл"}));
+        fit(dc,29,y+30,vitals_width-25,13,WHITE,&cfg.hint(if game.reverse{"Задний ход   /   V   Реверс"}else if game.lit(){"Свет вкл    /    V   Реверс"}else{"Свет выкл    /    V   Реверс"}));
+        if game.cab{fit(dc,29,y+52,vitals_width-25,13,GOLD,&format!("{:.1} бар    ·    {}",game.pressure,if game.throttle>0.{"Тяга"}else if game.throttle<0.{"Торможение"}else{"Свободный ход"}));}
     }
-    let region=game.biome(if game.aboard {game.train}else{game.z});
-    let climate=if region==4 {"Снег"} else if game.rain()>0.1 {"Гроза"} else if game.day_clock<10. || game.day_clock>154. {"Туман"} else {"Ясно"};
-    rect(dc,dash_x,dash_y-25,238,24,INK);
-    label(dc,dash_x+12,dash_y-22,14,dim,&format!("{} · {}",["Пустыня","Лес","Каньон","Болота","Снежные горы"][region],if game.storm()>0. {"Буря"} else {climate}));
-    if game.aboard {rect(dc,16,376,235,24,INK);label(dc,26,379,14,GOLD,if game.reverse{"V  ЗАДНИЙ ХОД   W  Тяга"}else{"H  Гудок    V  Реверс"});}
-    let hint=game.marker();
-    if !hint.is_empty(){rect(dc,w/2-145,14,290,27,INK);label(dc,w/2-135,18,16,GOLD,&hint);}
-    if game.blood(){rect(dc,w/2-90,44,180,25,INK);label(dc,w/2-78,47,16,[255,87,63],"Кровавая луна");}
-    let controls = if game.aboard { [("W", "Тяга"), ("S", "Тормоз"), ("E", "Выйти"), ("T", "Радио")] }
+    let hint=cfg.hint(&game.marker());
+    if !hint.is_empty(){
+        let span=(w-560).clamp(145,380).min(label_width(dc,16,&hint)+38);
+        let y=if w<710{91}else{16};
+        tile(dc,(w-span)/2,y,span,34,16,INK);
+        fit(dc,(w-span)/2+16,y+6,span-29,16,GOLD,&hint);
+    }
+    if game.blood(){tile(dc,w/2-86,54,172,26,12,INK);centered(dc,w/2,58,14,[255,120,105],"Кровавая луна");}
+    if cfg.tips{
+    let controls = if game.road.net==2 && game.road.field.driver!=game.road.field.me { [("E","Действие"),("Q","Осмотр"),("I","Рюкзак"),("Esc","Выйти")] }
+        else if game.road.field.driving { [("W","Газ"),("S","Назад"),("8","Выйти"),("Tab","Карта")] }
+        else if game.aboard { [("W", "Тяга"), ("S", "Тормоз"), ("E", "Выйти"), ("T", "Радио")] }
         else if game.mounted.is_some() { [("WASD", "Верхом"), ("E", "Спешиться"), ("ЛКМ", "Огонь"), ("Esc", "Меню")] }
         else { [("WASD", "Ходьба"), ("Пробел", "Прыжок"), ("E", "Действие"), ("ЛКМ", "Огонь")] };
-    let mut control_x = 16;
-    for (key, action) in controls {
-        let key_width = label_width(dc, 13, key) + 13;
-        let chip_width = key_width + label_width(dc, 13, action) + 15;
-        if control_x + chip_width > w - 16 { break; }
-        rect(dc, control_x, h - 40, chip_width, 25, INK);
-        rect(dc, control_x, h - 40, key_width, 25, [49,61,59]);
-        label(dc, control_x + 6, h - 36, 13, GOLD, key);
-        label(dc, control_x + key_width + 7, h - 36, 13, WHITE, action);
-        control_x += chip_width + 6;
+    let mapped=controls.map(|(key,text)|(cfg.key_text(key),text));
+    let controls=mapped.each_ref().map(|(key,text)|(key.as_str(),*text));
+    let mut control_x=26;
+    let dock=if game.road.net!=0{h-48}else{h-53};
+    let width=(dash_x-26).min(controls.iter().chain([("F1","Клавиши")].iter()).map(|(k,a)|label_width(dc,13,k)+label_width(dc,13,a)+37).sum::<i32>()+9);
+    tile(dc,16,dock,width,38,10,INK);
+    for (key,action) in controls.into_iter().chain([("F1","Клавиши")]){
+        let kw=label_width(dc,13,key)+16;
+        let cw=kw+label_width(dc,13,action)+21;
+        if control_x+cw>width+24{break;}
+        tile(dc,control_x,dock+7,kw,24,6,RAISED);
+        label(dc,control_x+8,dock+10,13,GOLD,key);
+        label(dc,control_x+kw+6,dock+10,13,WHITE,action);
+        control_x+=cw;
     }
-    if w >= 630 { label(dc, w - 100, h - 35, 14, WHITE, "Esc · Меню"); }
+    }
 
     if w >= 570 && game.radio_time > 0.0 {
-        rect(dc, meter_x, next_panel_y, 258, 76, INK);
-        label(dc, meter_x + 13, next_panel_y + 5, 15, [127,200,193], "РАДИО  ·  T");
-        let mut line = String::new();
-        let mut y = next_panel_y + 26;
-        next_panel_y += 84;
-        for word in game.radio.split_whitespace() {
-            if line.chars().count() + word.chars().count() > 28 && !line.is_empty() {
-                label(dc, meter_x + 13, y, 15, WHITE, &line);
-                y += 14;
-                line.clear();
-            }
-            if !line.is_empty() { line.push(' '); }
-            line.push_str(word);
+        let lines=wrap(dc,14,228,&game.radio);
+        let height=36+18*lines.len() as i32;
+        tile(dc,meter_x,next_panel_y,258,height,11,INK);
+        for i in 0..5{
+            let bar=[5,10,15,8,4][i];
+            tile(dc,meter_x+14+i as i32*4,next_panel_y+16-bar/2,2,bar,1,COOL);
         }
-        label(dc, meter_x + 13, y, 15, WHITE, &line);
+        label(dc,meter_x+42,next_panel_y+7,13,COOL,&cfg.hint("РАДИО    /    T"));
+        for (i,line) in lines.iter().enumerate(){label(dc,meter_x+14,next_panel_y+28+i as i32*18,14,WHITE,line);}
+        next_panel_y+=height+8;
     }
     if w>=570 && game.aboard && let Some(d)=game.village_distance(){
         rect(dc,meter_x,next_panel_y,258,58,INK);
@@ -1856,7 +1886,7 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         let chosen = game.chosen_route(fork);
         let options: &[(Route, &str)] = &[(Route::Water, "A  Вода · быстрый путь"), (Route::Depot, "D  Склад · медленная ветка")];
         for (row, &(route, text)) in options.iter().enumerate() {
-            label(dc, meter_x + 13, next_panel_y + 29 + row as i32 * 23, 15, if chosen == route { GOLD } else { WHITE }, text);
+            fit(dc,meter_x+13,next_panel_y+29+row as i32*23,232,15,if chosen==route{GOLD}else{WHITE},&cfg.hint(text));
         }
     }
 
@@ -1911,33 +1941,22 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
     if game.furniture_edit.is_some() {
         rect(dc, 16, h - 128, (w - 32).max(1), 81, INK);
         label(dc, 28, h - 120, 16, GOLD, "Наведи прицел на пол");
-        label(dc, 28, h - 98, 16, WHITE, "ЛКМ / E — поставить  ·  R — повернуть  ·  Esc — отменить");
+        label(dc, 28, h - 98, 16, WHITE, &cfg.hint("ЛКМ / E — поставить  ·  R — повернуть  ·  Esc — отменить"));
         if game.notice_time > 0.0 { label(dc, 28, h - 76, 16, WHITE, &game.notice); }
         rect(dc, w / 2 - 4, h / 2, 9, 1, GOLD);
         rect(dc, w / 2, h / 2 - 4, 1, 9, GOLD);
         return;
     }
     if game.school_caption>0. {
-        rect(dc,16,h-102,(w-32).max(1),48,INK);
-        label(dc,28,h-96,13,GOLD,"КОЛЯ");
-        label(dc,28,h-76,if w>=700 {17}else{13},WHITE,crate::story::KOLYA);
+        subtitle(dc,w,h,"КОЛЯ",crate::story::KOLYA);
         return;
     }
-    if menu.recording_time > 0.0 {
-        let text = crate::story::recording_line(menu.recording_time);
-        rect(dc, 16, h - 102, (w - 32).max(1), 48, INK);
-        label(dc, 28, h - 96, 13, GOLD, "СЕВЕРНАЯ  ·  ЗАПИСЬ ЛИДЫ");
-        label(dc, 28, h - 76, if w >= 700 { 17 } else { 13 }, WHITE, text);
+    if menu.recording_time>0.{
+        subtitle(dc,w,h,"СЕВЕРНАЯ    /    ЗАПИСЬ ЛИДЫ",crate::story::recording_line(menu.recording_time));
         return;
     }
     if game.notice_time>0. && crate::story::CLUES.iter().any(|c|c.2==game.notice){
-        let size=if w>=740 {17}else{14};
-        let split=game.notice.match_indices(' ').min_by_key(|(i,_)|i.abs_diff(game.notice.len()/2)).map_or(0,|(i,_)|i);
-        let lines=if label_width(dc,size,&game.notice)>w-65 { [&game.notice[..split],game.notice[split..].trim()] }else{ [game.notice.as_str(),""] };
-        let y=h-158;
-        rect(dc,16,y,w-32,78,INK);
-        label(dc,28,y+6,13,GOLD,if game.notice==crate::story::BOARD {"СЕВЕРНАЯ  ·  НА ДОСКЕ"}else{"КОЛЯ  ·  СЕВЕРНАЯ"});
-        for (i,line) in lines.into_iter().enumerate(){label(dc,28,y+26+21*i as i32,size,WHITE,line);}
+        subtitle(dc,w,h,if game.notice==crate::story::BOARD{"СЕВЕРНАЯ    /    НА ДОСКЕ"}else{"КОЛЯ    /    СЕВЕРНАЯ"},&game.notice);
         return;
     }
     let hint = if game.signal_stage == 2 && game.signal_village().is_some_and(|(_, z)| {
@@ -1947,19 +1966,21 @@ pub(crate) fn hud(dc: Handle, w: i32, h: i32, game: &Game, menu: &Ui) {
         else if game.notice_time > 0.0 { game.notice.as_str() }
         else if game.can_bunk() && game.is_night() { "X — отдохнуть до рассвета" }
         else { action_hint };
-    if !game.aboard {
+    if !game.aboard && cfg.aim {
         let aim = if game.hit_flash > 0.0 { GOLD } else { WHITE };
         rect(dc, w / 2 - 3, h / 2, 7, 1, aim);
         rect(dc, w / 2, h / 2 - 3, 1, 7, aim);
     }
+    let formatted=cfg.hint(hint);
+    let hint=formatted.as_str();
     if !hint.is_empty() {
         let size = if w >= 720 { 17 } else { 14 };
         let width = (24 + label_width(dc, size, hint)).min(w - 32).max(1);
         let beside_dash = (dash_x - width - 10) >= 16;
         let x = if beside_dash { ((w - width) / 2).min(dash_x - width - 10) } else { (w - width) / 2 };
-        let y = if beside_dash { h - 100 } else { dash_y - 42 };
+        let y = if beside_dash && game.road.net==0 { h - 105 } else { dash_y - 42 };
         rect(dc, x, y, width, 34, INK);
-        label(dc, x + 12, y + 5, size, GOLD, hint);
+        fit(dc,x+12,y+5,width-24,size,GOLD,hint);
         if game.salvage_progress > 0.0 {
             rect(dc, x, y + 31, (width as f32 * game.salvage_progress) as i32, 3, GOLD);
         }

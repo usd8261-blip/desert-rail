@@ -71,7 +71,10 @@ const DRIVER_FILES: [&str; 3] = ["zombie-hit.pcm", "train-hit.pcm", "crash.pcm"]
 const ZOMBIE_HIT: &[u8] = include_bytes!("../assets/zombie-hit.pcm");
 const _: () = assert!(!ZOMBIE_HIT.is_empty() && ZOMBIE_HIT.len() % 2 == 0);
 
+include!("voice.rs");
 pub struct Audio {
+    mic:Option<Mic>,speech:std::collections::VecDeque<f32>,
+    pub room:usize, tail:Vec<f32>, tap:usize,
     output: Handle,
     buffers: [Box<Buffer>; 2],
     sample: u32,
@@ -97,7 +100,7 @@ impl Audio {
                 .filter(|bytes| bytes.len() >= 2 && bytes.len() % 2 == 0 && bytes.len() <= RATE as usize * 20)
                 .unwrap_or_else(|| if name == "zombie-hit.pcm" { ZOMBIE_HIT.to_vec() } else { Vec::new() })
         });
-        Self { output, buffers: std::array::from_fn(|_| Buffer::new()), sample: 0,
+        Self { mic:None,speech:Default::default(),room:0,tail:vec![0.;8192],tap:0,output, buffers: std::array::from_fn(|_| Buffer::new()), sample: 0,
             voices: [None; 3], recording_cursor: None, driver_clips,
             driver_voice: None, driver_cooldowns: [0; 3], noise: 0x243f6a88, rail:[0.;3],phase:0.,wind:0.,shards:1.,foot:1.,whistle:3.,echo:false,secret_cursor:None }
     }
@@ -186,13 +189,13 @@ impl Audio {
                 if let Some((index, cursor)) = self.driver_voice {
                     let clip = &self.driver_clips[index];
                     let voice = i16::from_le_bytes([clip[cursor], clip[cursor + 1]]);
-                    sample += voice as f32 / 32768.0 * f32::from(settings.sound) / 5.0;
+                    sample += voice as f32 / 32768.0 * f32::from(settings.dialogue) / 5.0;
                     let next = cursor + 2;
                     self.driver_voice = (next < clip.len()).then_some((index, next));
                 }
                 if let Some((clip,cursor)) = self.recording_cursor {
                     let voice = i16::from_le_bytes([clip[cursor], clip[cursor + 1]]);
-                    let volume = f32::from(settings.sound) / 5.0;
+                    let volume = f32::from(settings.dialogue) / 5.0;
                     sample *= 1.0 - 0.65 * volume;
                     sample += voice as f32 / 32768.0 * volume;
                     let next = cursor + 2;
@@ -243,6 +246,13 @@ impl Audio {
                         }
                     }
                 }
+                sample+=self.speech.pop_front().unwrap_or(0.)*f32::from(settings.chat)/5.;
+                let lag=[0,1051,5351][self.room];
+                let reflected=self.tail[(self.tap+8192-lag)%8192];
+                if lag>0{sample+=reflected*if self.room==2{0.43}else{0.22};}
+                self.tail[self.tap]=if lag>0{sample}else{0.};
+                self.tap=(self.tap+1)%8192;
+                sample*=settings.master as f32/5.;
                 *value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
             }
             buffer.queued = unsafe { waveOutWrite(self.output, header, size) } == 0;

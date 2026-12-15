@@ -161,6 +161,7 @@ fn mix_seed(mut value: u64) -> u64 {
 }
 
 pub const SECRET_FM:&str="107.7 FM · Что это было?!";
+include!("field.rs");
 include!("road.rs");
 #[path="crew.rs"] pub mod crew;
 #[cfg(test)] #[path="road_tests.rs"] mod road_tests;
@@ -586,7 +587,7 @@ impl Game {
     }
 
     pub fn spotlight(&self) -> Option<(f32, f32)> {
-        let index = self.wagons.iter().position(|&wagon| wagon == Wagon::Spotlight)?;
+        let index = self.wagons.iter().enumerate().position(|(i,&wagon)| wagon == Wagon::Spotlight || self.road.field.mods.get(&(i as u32)).is_some_and(|m|m&2!=0))?;
         let z = self.train - FIRST_WAGON - index as f32 * WAGON_SPACING;
         (self.spotlight_on && self.battery>0.).then_some((self.track_x(z), z))
     }
@@ -845,11 +846,19 @@ impl Game {
                     }
                 }
             }
+            let nearest=self.road.peers.iter().enumerate().filter(|(i,p)|{
+                self.road.net==1 && self.road.field.ids.get(*i).and_then(|id|self.road.field.packs.get(id)).is_some_and(|v|v[7]>0)
+                    && (p[0]-self.train_x()).hypot(p[2]-self.train)>2. && (p[1]-zombie.y).abs()<1.55
+            }).map(|(_,p)|((p[0]-zombie.x).hypot(p[2]-zombie.z),p)).min_by(|a,b|a.0.total_cmp(&b.0));
+            let lure=(zombie.x-self.train_x()).hypot(zombie.z-self.train)<if self.road.field.noise>0.{66.}else{self.speed*1.6};
+            let (target_x,target_z,protected)=if lure{(self.train_x(),self.train,true)}else{(target_x,target_z,protected)};
+            let guest_target=nearest.filter(|(d,_)|!lure && *d<(target_x-zombie.x).hypot(target_z-zombie.z));
+            let (target_x,target_z)=guest_target.map_or((target_x,target_z),|(_,p)|(p[0],p[2]));
             let x = target_x - zombie.x;
             let z = target_z - zombie.z;
             let distance = x.hypot(z);
             zombie.attack -= dt;
-            if zombie.attack <= 0.0 {
+            if zombie.attack <= 0.0 && guest_target.is_none() {
                 if protected && distance < 5.5 && self.zombie_train_body(zombie.x, zombie.z, 0.75).is_some() {
                     self.condition = (self.condition - 2.0).max(0.0);
                     self.driver_line.get_or_insert(crate::audio::DriverLine::TrainHit);
@@ -1025,11 +1034,11 @@ impl Game {
                 let fork = self.fork_at(self.train);
                 let depot_track = fork.enabled(self.dense_forks_through) && self.chosen_route(fork) == Route::Depot
                     && (fork.start..fork.start + FORK_LENGTH).contains(&self.train);
-                let limit: f32 = if depot_track { 17.0 } else { 24.0 };
+                let limit: f32 = if depot_track { 17.0 } else { 24.0 + self.road.field.motor as f32*2. };
                 let limit = if self.reverse {6.} else {limit-self.storm()*5.-self.rain()*3.};
                 let limit = limit.min(9.0 + self.condition * 0.30);
                 let limit = if self.engine_fault().is_some() { limit.min(15.0) } else { limit };
-                self.speed = self.speed + (limit - self.speed).clamp(-8.0 * dt, 14.0 * dt);
+                self.speed = self.speed + (limit - self.speed).clamp(-8.0 * dt, (14.0+self.road.field.motor as f32*2.) * dt);
             } else {
                 let deceleration = if forward < 0.0 { 38.0-6.*self.rain() } else { 6.0 };
                 self.speed = (self.speed - deceleration * dt).max(0.0);
@@ -1172,7 +1181,7 @@ impl Game {
         if self.coach_wall(x,z) {return true;}
         if self.signal_village().is_some_and(|(vx,vz)|crate::story::school_wall(x-vx,z-vz) || crate::story::outside_wall(x-vx,z-vz)) {return true;}
         if (z-self.bridge(z)).abs()<48. && (5.0..86.).contains(&x.abs()) {return true;}
-        if Lake::near(self.origin, z, 14.0).is_some_and(|lake| lake.depth(x, z) < 0.86) {
+        if Lake::near(self.origin, z, 14.0).is_some_and(|lake| if self.biome(lake.z)==4 {self.road.field.hole==Some(self.origin+lake.z.round() as i64) && lake.depth(x,z)<0.68}else{lake.depth(x,z)<0.86}) {
             return true;
         }
         if let Some((across,along,index))=self.crossing(x,z)
@@ -1216,7 +1225,7 @@ impl Game {
             let (dx, dz) = (x - house.x, (z - house.z).abs());
             match house.kind() {
                 SiteKind::House => (dx.abs() < 3.65 && (dz > 2.85 || dx.abs() > 2.85)
-                    && !(dz < 0.95 && dx * house.x < 0.0))
+                    && !(dz < 0.95 && dx * house.x < 0.0 && !self.road.field.boards.contains(&house.id)))
                     || (dx.abs() < 2.95 && dz < 2.95 && house.furniture().into_iter().enumerate()
                         .any(|(slot, (cx, cz, w, d))| self.house_furniture(house, slot)
                             && (x - cx).abs() < w && (z - cz).abs() < d)),
@@ -1229,7 +1238,8 @@ impl Game {
     fn walk(&mut self, dt: f32, forward: f32, strafe: f32) {
         if self.road.lift.is_some(){return;}
         let riding = self.mounted.is_some();
-        let stride = if riding { 15.0 } else { 6.5 };
+        let strafe=if self.road.field.driving{0.}else{strafe};
+        let stride = if self.road.field.driving{20.}else if riding { 15.0 } else { 6.5 };
         let stride = if self.sheltered() { stride } else { stride * (1.0 - self.storm() * 0.25) };
         let scale = stride * dt / forward.hypot(strafe).max(1.0);
         let (sin, cos) = self.yaw.sin_cos();
@@ -1407,6 +1417,7 @@ impl Game {
     }
 
     pub fn interact(&mut self) {
+        if self.road.field.driving{return;} self.road.field.reach=0.46;
         if self.dead() { return; }
         if self.aboard {
             let side = self.houses_near(self.train, 30.0)

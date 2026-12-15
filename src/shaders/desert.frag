@@ -112,6 +112,7 @@ void main() {
         }
         if (sky>7.9) {
         vec2 p=vec2((pigment.x-0.5)*0.986*(pigment.z*2.0-1.0),pigment.y*1.14);
+        if(weather_fx.y<0.5){discard;}
         float span=weather.w>0.5 ? 1.0 : rain;
         float angle=atan(p.x,max(p.y,0.001));
         float sweep=-0.96+span*(0.96+0.96*sin(journey.w*5.2));
@@ -128,9 +129,9 @@ void main() {
         pixel=vec4(display_color(print_color*(1.0-light_cycle.x*(0.75-0.48*journey.z))),1.0);
         return;
     }
-    float mist=1.0-smoothstep(3.0,12.0,sky_weather.y);
+    float mist=weather_fx.w*(1.0-smoothstep(3.0,12.0,sky_weather.y));
     float flash_age=mod(weather.y-31.0,12.0);
-    float lightning=rain*step(30.9,weather.y)*step(weather.y,45.0)*(exp(-flash_age*13.0)+0.4*exp(-abs(flash_age-0.28)*32.0));
+    float lightning=weather_fx.z*rain*step(30.9,weather.y)*step(weather.y,45.0)*(exp(-flash_age*13.0)+0.4*exp(-abs(flash_age-0.28)*32.0));
     vec2 pit=vec2(world.x,abs(world.z-texture_origin.y));
     if(sky == -0.75 && ((pit.x>16. && pit.x<32. && pit.y<4.) || (pit.x>=32. && pit.x<48. && pit.y<8.))) discard;
     if (sky == -0.75 && abs(world.z-journey.y)<48.0 && abs(world.x)<86.0) { discard; }
@@ -141,7 +142,13 @@ void main() {
         vec3 r=reflect(-view,n);
         vec3 tint=mix(vec3(0.52,0.65,0.69),vec3(0.15,0.24,0.29),night);
         tint+=vec3(0.85,0.72,0.48)*pow(max(dot(r,sun),0.0),96.0)*(1.0-night);
-        pixel=vec4(display_color(tint),0.085+0.29*edge);
+        vec2 glassUV=vec2(dot(world.xz-train.xy,abs(n.x)>0.65 ? vec2(0,1) : vec2(1,0)),world.y);
+        vec2 cell=glassUV*vec2(23.,12.);
+        cell.y+=journey.w*(0.28+hash(vec2(floor(cell.x),2.))*1.6);
+        vec2 q=fract(cell)-0.5;
+        float bead=(1.-smoothstep(0.08,0.17,length(q)))*step(0.36,hash(floor(cell)))*rain*weather_fx.y;
+        tint+=bead*(0.24+2.6*q.y);
+        pixel=vec4(display_color(tint),0.085+0.29*edge+0.64*bead);
         return;
     }
     if (sky>4.5) {
@@ -232,7 +239,7 @@ void main() {
         float cloud=noise(ray.xz/(altitude+0.22)*vec2(2.4,6.4));
         sky_color=mix(sky_color,vec3(0.89,0.81,0.71),0.4*smoothstep(0.54,0.88,cloud));
         sky_color=mix(sky_color,mix(night_haze,vec3(0.03,0.05,0.10),altitude),night);
-        if (!flood && graphics.x>0.5) { sky_color=lake_ray(world,ray,sky_color,night); }
+        if (!flood && optics.x>0.5) { sky_color=lake_ray(world,ray,sky_color,night); }
         if(flood){
             for(int j=0;j<4;j++){
                 vec3 delta=vec3(j<2?-5.:13.,1.16,j%2==0?-12.:12.)-vec3(p.x,world.y,p.y);
@@ -385,9 +392,32 @@ void main() {
             color+=base*vec3(1.05,0.92,0.7)*light;
         }
         if (sky > 1.5) { color = max(color, pigment * mix(0.76, 0.98, night) * (1.0 - interior * 0.90)); }
+        if(optics.y>0.5 && night<0.92 && distance_to_eye<17.0){
+            for(int i=0;i<3;i++){
+                vec2 center=houses[i].xy-vec2(2.,-3.);
+                if(houses[i].z<0.5 || length(center-eye.xz)>8.)continue;
+                float beam=0.;
+                for(int j=0;j<12;j++){
+                    vec3 v=mix(eye.xyz,world,(float(j)+0.5)/12.)-vec3(center.x,0.,center.y);
+                    if(max(abs(v.x),abs(v.z))>3.1 || v.y>3.)continue;
+                    float path=(3.15-v.z)/sun.z;
+                    vec2 opening=abs(v.xy+sun.xy*path-vec2(0.,1.61));
+                    beam+=(1.-smoothstep(0.66,0.83,opening.x))*(1.-smoothstep(0.39,0.53,opening.y))*exp(-0.15*path);
+                }
+                color+=vec3(1.,0.8,0.51)*beam*distance_to_eye*0.009*(1.-night)*(1.-rain);
+            }
+        }
+        float residual=1.-smoothstep(53.,90.,weather.y);
+        if(optics.z>0.5 && terrain && weather.y>24. && residual>0. && weather.w<0.5 && distance_to_eye<80.){
+            float pool=smoothstep(0.61,0.73,noise(world.xz*0.43)+0.13*noise(world.xz*2.7))*smoothstep(0.98,1.,n.y)*max(rain,step(48.,weather.y)*residual);
+            vec3 reflected=reflect(normalize(world-eye.xyz),normalize(n+0.019*rain*sin(world.zxy*24.+journey.w*5.)));
+            float fresnel=pow(1.-abs(reflected.y),3.);
+            vec3 surface=mix(color*0.48,fog_color,0.15+0.75*fresnel)+vec3(1.,0.87,0.7)*pow(max(dot(reflected,sun),0.),95.);
+            color=mix(color,surface,pool);
+        }
         float low_dust = exp(-max(world.y, 0.0) * 0.16);
         float dust = 1.0 - exp(-distance_to_eye * (0.0038 + low_dust * 0.002 + weather.x * 0.05));
-        float horizon = terrain ? min(graphics.z,206.0) : graphics.z;
+        float horizon = terrain && graphics.z<=270.0 ? min(graphics.z,206.0) : graphics.z;
         float horizon_fade = smoothstep(horizon*0.76,horizon,distance_to_eye);
         color = mix(color, mix(fog_color, vec3(0.022, 0.026, 0.031), interior), max(dust * 0.88, horizon_fade));
     }
@@ -399,7 +429,7 @@ void main() {
         color=mix(color,fog,1.0-exp(-dist*(0.034*mist+0.006*rain)));
         color*=mix(vec3(1.0),vec3(0.69,0.76,0.85),rain);
         color+=vec3(0.47,0.57,0.71)*lightning;
-        if (snow_rate>0.0 && (sky_weather.z<0.5 || dist>3.5)) {
+        if (weather_fx.x>0.5 && snow_rate>0.0 && (sky_weather.z<0.5 || dist>3.5)) {
             for(int i=0;i<3;i++){
                 float level=float(i)+1.0;
                 vec2 cell=uv*vec2(57.0,32.0)*level+vec2(sin(journey.w*0.9+level)+journey.w*1.6,journey.w*(4.0+level));
@@ -409,7 +439,7 @@ void main() {
                 color=mix(color,vec3(0.91,0.95,1.0),flake*step(0.76,hash(id+5.0))*snow_rate*0.79);
             }
         }
-        if (rain>0.0 && graphics.x>0.5 && (sky_weather.z<0.5 || dist>3.5)) {
+        if (rain>0.0 && weather_fx.x>0.5 && (sky_weather.z<0.5 || dist>3.5)) {
             vec2 streak=vec2(uv.x*147.0+uv.y*29.0,uv.y*11.0+journey.w*17.0);
             float drops=step(0.83,hash(floor(streak)))*smoothstep(0.4,0.5,fract(streak.x))
                 *(1.0-smoothstep(0.5,0.61,fract(streak.x)))*sin(3.14159*fract(streak.y));
@@ -430,8 +460,8 @@ void main() {
         float luminance=dot(color,vec3(0.3,0.59,0.11));
         color=vec3(1.7,0.54,0.42)*(luminance+0.08*hash(floor(gl_FragCoord.xy)+graphics.w))*(1.0-smoothstep(0.18,0.57,length(uv)));
     }
-    color *= 1.0 - dot(uv, uv) * 0.28;
-    color += (hash(gl_FragCoord.xy) - 0.5) * 0.012;
+    color *= 1.0 - dot(uv, uv) * 0.28 * optics.w;
+    color += (hash(gl_FragCoord.xy) - 0.5) * 0.012 * grading.w;
     pixel = vec4(display_color(color), 1.0);
 }
 

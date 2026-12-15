@@ -95,7 +95,7 @@ struct MouseLook {
 }
 
 impl MouseLook {
-    fn update(&mut self, window: Handle, rect: &Rect, active: bool, game: &mut Game) {
+    fn update(&mut self, window: Handle, rect: &Rect, active: bool, game: &mut Game, settings:&settings::Settings) {
         if !active || rect.right <= 0 || rect.bottom <= 0 {
             self.release();
             return;
@@ -108,7 +108,8 @@ impl MouseLook {
                 if GetCursorPos(&mut cursor) != 0 && (cursor.x != center.x || cursor.y != center.y)
                     && SetCursorPos(center.x, center.y) != 0
                 {
-                    game.look((cursor.x - center.x) as f32, (cursor.y - center.y) as f32);
+                    let k=settings.sensitivity as f32*0.1;
+                    game.look((cursor.x-center.x) as f32*k,(cursor.y-center.y) as f32*if settings.invert{-k}else{k});
                 }
             } else if SetCursorPos(center.x, center.y) != 0 {
                 self.center = center;
@@ -172,27 +173,42 @@ fn main() {
         let mut last = Instant::now();
         let mut narrating = None;
         let mut crew:Option<game::crew::Crew>=None;
-        let mut previous_keys = [false; 37];
+        let mut previous_keys = [false; 52];
+        let mut previous_left=false;
+        let mut space_down=false;
         let mut suppress_fire = false;
         let mut autosave_elapsed = 0.0;
         let mut tunnel_signal = 0.0_f32;
         let mut mouse = MouseLook::default();
         let mut msg: Message = zeroed();
         'running: loop {
+            let mut captured=None;
             while PeekMessageW(&mut msg, null_mut(), 0, 0, 1) != 0 {
                 if msg.id == 0x12 { break 'running; }
+                if ui.binding.is_some() && captured.is_none(){
+                    captured=match msg.id{
+                        0x100 if msg.l & (1<<30)==0 => Some(msg.w as u8),
+                        0x201=>Some(1),0x204=>Some(2),0x207=>Some(4),
+                        0x20b=>Some(if msg.w>>16==1{5}else{6}),
+                        _=>None
+                    };
+                }
                 if msg.id==0x100 {
                     if let Some(input)=ui.direct.as_mut(){
                         let ch=match msg.w{
                             48..=57=>Some(msg.w as u8 as char),
                             96..=105=>Some((msg.w as u8-96+b'0') as char),
                             190|110|191|188=>Some('.'),
-                            32|9 if ui.page==Page::Title && !input.contains(' ')=>Some(' '),
+                            32|9 if !input.contains(' ')=>Some(' '),
                             8=>{input.pop();None},
                             46=>{input.clear();None},
                             _=>None,
                         };
-                        if let Some(c)=ch.filter(|_|input.len()<22){input.push(c);}
+                        if let Some(c)=ch{
+                            if let Some((_,pin))=input.split_once(' '){
+                                if c.is_ascii_digit() && pin.len()<6{input.push(c);}
+                            }else if c==' ' || input.len()<15{input.push(c);}
+                        }
                         if msg.w!=13{ui.vpn_error.clear();}
                     }
                 }
@@ -204,9 +220,25 @@ fn main() {
             last = now;
             let focused = GetForegroundWindow() == window;
             let key = |k| focused && GetAsyncKeyState(k) < 0;
-            let direction = |positive, negative| i32::from(key(positive)) as f32 - i32::from(key(negative)) as f32;
-            let keys = [key(27), key(1), key(69), key(32), key(49), key(50), key(65), key(68), key(88), key(84), key(13), key(87), key(82), key(67), key(76), key(71), key(80), key(79), key(77), key(66), key(70), key(72), key(38), key(40), key(37), key(39),key(86),key(81),key(73),key(9),key(74),key(75),key(85),key(117),key(118),key(119),key(120)];
+            let keys=ui.settings.keys.map(|vk|key(vk as i32));
+            let direction=|positive:usize,negative:usize| i32::from(keys[positive]) as f32-i32::from(keys[negative]) as f32;
+            let previous_space=space_down;space_down=key(32);
+            let left=key(1);
+            let click=left && !previous_left;
+            previous_left=left;
+            if ui.binding.is_some(){
+                if focused && let Some(vk)=captured{ui.bind_input(vk,&slot);}
+                previous_keys=ui.settings.keys.map(|vk|key(vk as i32));
+                GetClientRect(window,&mut rect);
+                if renderer.draw(rect.right as u32,rect.bottom as u32,&game,&ui).is_err(){break;}
+                thread::sleep(Duration::from_millis(12));
+                continue;
+            }
             let pressed = |index: usize| keys[index] && !previous_keys[index];
+            if pressed(46) && ui.page==Page::Title && crew.is_none(){ui.profile=(ui.profile+1)%9;}
+            let item=10+[2,3,0,1,4,5,6][game.road.order[game.road.selected] as usize];
+            if ui.page==Page::Title && focused && ui.settings.title_motion{ui.title_time+=dt;}
+            ui.help=keys[47] && ui.page==Page::Playing && ui.direct.is_none();
             let cutscene = ui.village_scene.is_some();
             if pressed(36) && !cutscene && matches!(ui.page,Page::Title|Page::Playing){
                 if let Some(c)=&crew{
@@ -218,17 +250,19 @@ fn main() {
                     ui.vpn_error.clear();
                 }
             }
+            if pressed(47) && ui.direct.is_some() && ui.page==Page::Playing{ui.seats=if ui.seats==4{2}else{ui.seats+1};}
             if let Some(input)=&ui.direct{
                 mouse.release();
                 if pressed(0){ui.direct=None;}
                 else if pressed(10){
                     let guest=ui.page==Page::Title;
                     match game::crew::Crew::direct(guest,input){
-                        Ok(c)=>{
+                        Ok(mut c)=>{
+                            c.preferred=ui.profile;
                             if guest{
                                 game=Game::new();
                                 ui.status="Подключение по IP… Esc — отмена".into();
-                            }else{ui.room=c.room();}
+                            }else{ui.room=c.room();c.limit=ui.seats-1;}
                             crew=Some(c);
                             ui.direct=None;
                         }
@@ -243,10 +277,12 @@ fn main() {
             }
             if pressed(34) && ui.page==Page::Title && crew.is_none(){
                 match game::crew::Crew::new(true){
-                    Ok(c)=>{crew=Some(c);game=Game::new();ui.status="Поиск рейса в локальной сети… Esc — отмена".into();}
+                    Ok(mut c)=>{c.preferred=ui.profile;crew=Some(c);game=Game::new();ui.status="Поиск рейса в локальной сети… Esc — отмена".into();}
                     Err(_)=>ui.status="Сеть недоступна".into()
                 }
             }
+            let mode=if !ui.settings.mic || !focused || ui.page!=Page::Playing || pressed(35) || game.road.panel!=0{0}else if keys[51]{2}else if keys[50]{1}else{0};
+            audio.chat(crew.as_mut(),&mut game,mode);
             if crew.as_ref().is_some_and(|c|c.guest){
                 let c=crew.as_mut().unwrap();
                 GetClientRect(window,&mut rect);
@@ -258,19 +294,22 @@ fn main() {
                 let browse=game.road.panel!=0 || panel!=0;
                 if game.road.panel==1{
                     GetCursorPos(&mut ui.mouse);ScreenToClient(window,&mut ui.mouse);
-                    game.road.bag_input(rect.right,rect.bottom,ui.mouse.x,ui.mouse.y,keys[1],pressed(1));
+                    let (cw,ch)=render::pointer(rect.right,rect.bottom,&mut ui.mouse);
+                    game.road.bag_input(cw,ch,ui.mouse.x,ui.mouse.y,left,click);
                 }
-                if pressed(30)||pressed(31){game.lamp_key(pressed(31));}
-                mouse.update(window,&rect,focused && c.connected() && !browse,&mut game);
-                let event=if browse{0}else if pressed(2) && (game.aboard || ((game.z-game.train).abs()<6. && (game.x-game.train_x()).abs()<6.)){5}
+                if pressed(30) && game.road.charge>0.{game.lamp_key(false);}
+                mouse.update(window,&rect,focused && c.connected() && !browse,&mut game,&ui.settings);
+                let event=if pressed(45){item}else if pressed(44){8}else if browse{0}
+                    else if (pressed(31) && game.road.charge<99.) || (pressed(30) && game.road.charge<=0.){17}
+                    else if pressed(4){18}else if pressed(5){19}else if pressed(2) && (game.aboard || ((game.z-game.train).abs()<6. && (game.x-game.train_x()).abs()<6.)){5}
                     else if pressed(2){1}else if pressed(27){2}else if pressed(1){3}else if pressed(20){4}else if pressed(3){6}else if pressed(12){7}else{0};
-                let active=c.client(&mut game,dt,direction(87,83),direction(68,65),event);
+                let active=c.client(&mut game,dt,direction(11,49),direction(7,6),event);
                 if !active || (!browse && pressed(0))||pressed(35){
-                    crew=None;game=Game::new();ui.open(Page::Title,&game);ui.status=if !active{"Нет ответа. Проверьте сеть, IP и код рейса".into()}else{"Сеанс завершён".into()};
+                    crew=None;game=Game::new();ui.open(Page::Title,&game);ui.status=if !active{"Проверьте IP, код и свободный позывной".into()}else{"Сеанс завершён".into()};
                 }else if c.connected(){ui.page=Page::Playing;}
                 previous_keys=keys;
                 audio.rail_state(game.speed,game.storm(),0.);
-                audio.pump(ui.settings,0,game.rain(),game.storm_clock);
+                audio.room=game.acoustics();audio.pump(ui.settings,0,game.rain(),game.storm_clock);
                 if renderer.draw(rect.right as u32,rect.bottom as u32,&game,&ui).is_err(){break;}
                 thread::sleep(Duration::from_millis(12));continue;
             }
@@ -280,8 +319,19 @@ fn main() {
                     Err(_)=>game.message("Порт 38572 занят")
                 }
             }
-            if pressed(35)||ui.page==Page::Title {ui.room.clear();crew=None;game.road.net=0;game.road.peers.clear();}
-            if let Some(c)=&mut crew{c.host(&mut game,dt);}
+            if pressed(35)||ui.page==Page::Title {ui.room.clear();crew=None;game.road.net=0;game.road.field.driver=0;game.road.field.down=false;game.road.peers.clear();}
+            if let Some(c)=&mut crew{
+                c.host(&mut game,dt);
+                if game.road.peers.is_empty(){game.road.field.down=false;}
+                if game.road.field.down && game.road.field.ids.iter().all(|id|game.road.field.packs[id][7]==0){
+                    game.road.field.down=false;game.health=0.;
+                }
+                if ui.page==Page::Playing && !game.road.field.down{
+                    if pressed(43){c.command(&mut game,9);}
+                    if pressed(44){c.command(&mut game,8);}
+                    if pressed(45){c.command(&mut game,item as usize);}
+                }
+            }
             if let Some(time) = ui.village_scene.as_mut() {
                 *time += dt;
                 if *time >= story::ARRIVAL_LENGTH || pressed(0) || pressed(10) {
@@ -297,9 +347,11 @@ fn main() {
                     game.road.panel=if panel==next {0}else{next};game.road.drag=None;suppress_fire=true;
                 }
                 if game.road.panel==1 {
+                    if pressed(48) && !game.road.field.down{game.drop_or_take();}
                     GetClientRect(window,&mut rect);
                     GetCursorPos(&mut ui.mouse);ScreenToClient(window,&mut ui.mouse);
-                    game.road.bag_input(rect.right,rect.bottom,ui.mouse.x,ui.mouse.y,keys[1],pressed(1));
+                    let (cw,ch)=render::pointer(rect.right,rect.bottom,&mut ui.mouse);
+                    game.road.bag_input(cw,ch,ui.mouse.x,ui.mouse.y,left,click);
                 }
             }
             let browsing=panel!=0 || game.road.panel!=0;
@@ -314,7 +366,7 @@ fn main() {
             }
             let was_playing = !browsing && ui.page == Page::Playing && !cutscene && !managing && game.yard.is_none();
             if focused && ui.page == Page::Intro {
-                if pressed(3) {
+                if key(32) && !previous_space {
                     ui.intro_elapsed=ui::next_cue(ui.intro_elapsed);
                     narrating=None;
                     audio.stop_recording();
@@ -333,7 +385,7 @@ fn main() {
 
             let mut rect = Rect::default();
             GetClientRect(window, &mut rect);
-            if !editing && ui.page == Page::Playing && focused && was_playing && (pressed(2) || pressed(8)) {
+            if !game.road.field.down && !game.road.field.driving && !editing && ui.page == Page::Playing && focused && was_playing && (pressed(2) || pressed(8)) {
                 let action = game.action();
                 match action {
                     _ if pressed(8) && game.can_bunk() => game.toggle_rest(),
@@ -345,7 +397,7 @@ fn main() {
                 }
             }
 
-            mouse.update(window, &rect, !browsing && focused && ui.page == Page::Playing && !cutscene && game.yard.is_none(), &mut game);
+            mouse.update(window, &rect, !browsing && focused && ui.page == Page::Playing && !cutscene && game.yard.is_none(), &mut game,&ui.settings);
             if focused && editing && game.furniture_edit.is_some() {
                 game.notice_time -= dt;
                 let aiming = game.aim_furniture(pressed(12));
@@ -356,8 +408,9 @@ fn main() {
             }
             if focused && ui.page != Page::Playing {
                 if GetCursorPos(&mut ui.mouse) != 0 { ScreenToClient(window, &mut ui.mouse); }
+                let (cw,ch)=render::pointer(rect.right,rect.bottom,&mut ui.mouse);
                 if !was_playing && !pressed(0) {
-                    let choice = if pressed(1) { ui.hovered(rect.right, rect.bottom, &game) }
+                    let choice = if click { ui.hovered(cw,ch,&game) }
                         else if pressed(10) && ui.page == Page::Title {
                             ui.default_title_choice()
                         } else { None };
@@ -371,10 +424,12 @@ fn main() {
                         }
                     }
                 }
-            } else if focused && was_playing && !editing && game.furniture_edit.is_none() {
+            } else if focused && was_playing && !game.road.field.down && !editing && game.furniture_edit.is_none() {
                 let previous_radio_time = game.radio_time;
                 let previous_stage = game.signal_stage;
-                if pressed(3) { game.jump(); }
+                for i in 37..43{if pressed(i){game.field_key(i-34);}}
+                if pressed(48){game.drop_or_take();}
+                if pressed(3) && !game.road.field.driving { game.jump(); }
                 if pressed(4) { game.eat(false); }
                 if pressed(5) { game.eat(true); }
                 if pressed(6) { game.select_route(route::Route::Water); }
@@ -394,11 +449,11 @@ fn main() {
                 if pressed(12) && !game.aboard {game.elevator(-1.);}
                 if pressed(20) { game.toggle_door(); }
                 if pressed(21) && game.aboard {
-                    audio.horn(game.tunnel_near(game.train,0.).is_some());
+                    game.road.field.noise=10.;audio.horn(game.tunnel_near(game.train,0.).is_some());
                 }
                 for i in 13..19 { if pressed(i) { game.controls(i); } }
-                let forward = direction(87, 83);
-                let strafe = direction(68, 65);
+                let forward = crew.as_ref().and_then(|c|c.remote).unwrap_or_else(||direction(11,49));
+                let strafe = direction(7,6);
                 if game.resting && (forward != 0.0 || strafe != 0.0 || keys[1] || keys[3]) {
                     game.toggle_rest();
                 }
@@ -430,6 +485,7 @@ fn main() {
                     tunnel_signal = 0.0;
                 }
                 autosave_elapsed += dt;
+                if game.dead() && game.road.net==1 && game.road.field.ids.iter().any(|id|game.road.field.packs[id][7]>0){game.health=1.;game.road.field.down=true;}
                 if game.dead() {
                     ui.open(Page::Title, &game);
                     ui.status = "Рейс окончен. Можно продолжить с последнего сохранения.".into();
@@ -482,7 +538,7 @@ fn main() {
             let running=playing && focused && !browsing && game.yard.is_none();
             audio.rail_state(if running {game.speed} else {0.},if running {0.12+game.storm()} else {0.},
                 (game.track_yaw(game.train+6.)-game.track_yaw(game.train-6.)).abs());
-            audio.pump(ui.settings,radio,if running && game.biome(if game.aboard {game.train}else{game.z})!=4 {game.rain()} else {0.},game.storm_clock);
+            audio.room=game.acoustics();audio.pump(ui.settings,radio,if running && game.biome(if game.aboard {game.train}else{game.z})!=4 {game.rain()} else {0.},game.storm_clock);
 
             if rect.right > 0 && rect.bottom > 0
                 && let Err(error) = renderer.draw(rect.right as u32, rect.bottom as u32, &game, &ui)
@@ -492,7 +548,7 @@ fn main() {
             }
             thread::sleep(Duration::from_millis(12));
         }
-        if ui.has_active_journey() && !game.dead() {
+        if !crew.as_ref().is_some_and(|c|c.guest) && ui.has_active_journey() && !game.dead() {
             ui.save(&game, &slot, false);
         }
         drop(renderer);

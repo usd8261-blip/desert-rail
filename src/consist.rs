@@ -10,6 +10,8 @@ fn exchange<K: Eq+std::hash::Hash+Copy,V>(map:&mut HashMap<K,V>,a:K,b:K) {
 impl Game {
     // Attached cars count up from zero. Reserve slots count down from u32::MAX.
     fn swap_load(&mut self,a:u32,b:u32) {
+        exchange(&mut self.road.field.loose,a,b);
+        exchange(&mut self.road.field.mods,a,b);
         exchange(&mut self.crops,a,b);
         exchange(&mut self.furniture_on_wagons,a,b);
         exchange(&mut self.closed,a,b);
