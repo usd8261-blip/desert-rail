@@ -134,6 +134,9 @@ private:
     bool Has(int32 Kind)const;
     bool Clear(FVector At)const;
     bool Inside()const;
+    bool TitleDelete=false,NewConfirm=false;
+    bool ReadySlot()const{return SlotText[Slot]!=TEXT("Свободно");}
+    FBox2D MenuButton(int N,float W,float H)const;
     int32 Rows()const;
     FString Label(int32 N)const;
     float GapToTrain()const{return FVector::Dist2D(Player,FVector(Run.Train,Rail(Run.Train),0));}

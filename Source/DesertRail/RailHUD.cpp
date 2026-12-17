@@ -111,7 +111,64 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
         }else Text(W/2,B-114,32,TEXT("Северная. Площадь у школы"),White,2,.5f);
         return;
     }
-    if(Page==16||Page==17){
+    if(Page==0||Page==3){
+        const bool StartPage=Page==0;
+        const Color Orange(1,.407f,.102f),Teal(.165f,.73f,.604f),Well(.016f,.031f,.049f,.98f);
+        const float X=MenuButton(0,W,B).Min.X;
+        auto TileBox=[&](float U,float V,float A,float D,float R,Color C){
+            Rect(U,V+R,A,D-2*R,C);
+            for(int I=0;I<int(R);I++){
+                float M=R-FMath::Sqrt(R*R-FMath::Square(R-I-.5f));
+                Rect(U+M,V+I,A-2*M,1,C);Rect(U+M,V+D-I-1,A-2*M,1,C);
+            }
+        };
+        if(StartPage){
+            Shade(0,W*.68f,.99f);
+            TileBox(X,Y0+80,40,40,10,Orange);
+            TileBox(X+9,Y0+85,22,22,5,Ink);
+            Rect(X+13,Y0+89,14,8,Orange);
+            for(float D:{-1.f,1.f}){
+                Rect(X+18+D*5,Y0+101,4,3,Orange);
+                Stroke(X+20+D*6,Y0+106,X+20+D*12,Y0+114,Ink,3);
+            }
+            Rect(X+11,Y0+110,18,2,Ink);
+            Text(X+54,Y0+81,14,TEXT("БЕСКОНЕЧНЫЙ РЕЙС"),Teal);
+            Text(X+54,Y0+100,13,TEXT("ВЫЖИВАНИЕ    /    1–4 ИГРОКА"),Fog);
+            Text(X-3,Y0+129,48,TEXT("ПЫЛЬНЫЙ"),White,2);
+            Text(X-3,Y0+173,48,TEXT("ПЕРЕГОН"),Orange,2);
+            for(int J=0;J<5;J++){
+                float U=X+73*J;
+                TileBox(U,Y0+234,68,39,10,J==Slot?Orange:Well);
+                Text(U+13,Y0+243,17,TEXT("0")+Num(J+1),J==Slot?Ink:White,2);
+                Ring(U+50,Y0+253,3,J==Slot?Ink:Fog,1.5f);
+                if(SlotText[J]!=TEXT("Свободно"))Rect(U+48,Y0+251,4,4,J==Slot?Ink:Teal);
+            }
+            Text(X,Y0+284,16,TEXT("Слот ")+Num(Slot+1)+TEXT("    ·    ")+SlotText[Slot],ReadySlot()?Teal:White,1,0,362);
+            Text(W-33,B-42,14,TEXT("СБОРКА   2.1.0"),Fog,1,1);
+        }else{
+            Rect(0,0,W,B,Glass);
+            TileBox(X-32,Y0+116,426,472,18,Ink);
+            Rect(X,Y0+150,23,4,Orange);
+            Text(X+32,Y0+143,15,TEXT("ТЕКУЩИЙ РЕЙС"),Teal);
+            Text(X,Y0+170,34,TEXT("Пауза"),White,2);
+            Text(X+362,Y0+143,15,TEXT("Esc"),Fog,1,1);
+            Text(X,Y0+231,16,FString::Printf(TEXT("Слот %d   ·   День %d   ·   %s"),Slot+1,Run.Day,*Km),White);
+        }
+        for(int J=0;J<Rows();J++){
+            FBox2D R=MenuButton(J,W,B);
+            float U=R.Min.X,V=R.Min.Y,A=R.GetSize().X;
+            bool Pick=J==Row;
+            bool Compact=A<362||J==Rows()-1;
+            TileBox(U,V,A,48,10,Pick?Orange:Well);
+            Text(Compact?U+A/2:U+21,V+12,Compact?17:19,Label(J),Pick?Ink:StartPage&&J==4?Rust:White,1,Compact?.5f:0);
+            if(!Compact){
+                FString Shortcut=StartPage&&J==(ReadySlot()?2:1)?Cap(Key::Join):Pick?TEXT("Enter"):TEXT("");
+                Text(U+A-50,V+14,16,Shortcut,Pick?Ink:Teal,1,1);
+                Text(U+A-20,V+10,20,TEXT("→"),Pick?Ink:Teal,1,1);
+            }
+        }
+        Text(34,B-42,15,Cap(Key::Help)+TEXT("   Управление")+(StartPage?TEXT("         ← →   Выбрать слот"):TEXT("")),Fog);
+    }else if(Page==16||Page==17){
         const float X=W/2-282;
         Rect(0,0,W,B,Glass);Rect(X-48,Y0+74,660,572,Ink);
         Text(X,Y0+108,15,TEXT("СОВМЕСТНЫЙ РЕЙС     /     2–4 ИГРОКА"),Gold);
@@ -170,7 +227,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
             Text(X-3,Y0+93,71,TEXT("ПЫЛЬНЫЙ"),White,3);
             Text(X-3,Y0+164,71,TEXT("ПЕРЕГОН"),Gold,3);
             for(int J=0;J<3;J++)Stroke(X+318+J*13,Y0+233,X+337+J*13,Y0+185,Gold,6);
-        }else Text(X-1,Y0+86,36,Titles[Page],White,2);
+        }else Text(X-1,Y0+86,36,NewConfirm?TEXT("Начать новый рейс?"):Titles[Page],White,2);
         if(Page==3)Text(X,Y0+150,18,FString::Printf(TEXT("День %d     ·     %s     ·     %s"),Run.Day,*Clock,*Km),Jade);
         if(Page==5||Page==6||Page==7||Page==10)Text(X,Y0+153,16,FString::Printf(TEXT("Доски  %d      Металл  %d      Вода  %d      Канистры  %d"),Run.Stock[2],Run.Stock[3],Run.Stock[1],Run.Stock[4]),Jade);
         if(Craft){
@@ -181,6 +238,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
             bool Enough=Run.Stock[2]>=Cost(Row,0)&&Run.Stock[3]>=Cost(Row,1);
             Text(Center,Y0+597,18,Enough?TEXT("Материалов хватает"):TEXT("Не хватает материалов"),Enough?Jade:Rust,1,.5f);
         }
+        if(NewConfirm)Text(X,Y0+130,15,TEXT("При сохранении предыдущий рейс будет заменён."),Rust);
         if(Page==13||Page==14)Text(X,Y0+151,18,SlotText[Slot],Gold);
         if(Page==8||Page==9)Text(X,Y0+151,17,TEXT("Выберите один из пяти слотов"),Fog,0);
         for(int J=0;J<Rows();J++){

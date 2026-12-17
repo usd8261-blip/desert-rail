@@ -35,8 +35,22 @@ void FRailSession::Start(bool Resume)
     Player={Run.Train,Rail(Run.Train),1.11f};
     Enemies.Reset();Menu(Resume?2:1);Landscape();
 }
+FBox2D FRailSession::MenuButton(int N,float W,float H)const
+{
+    float X=Page==0?W*.09f:W/2-181,Y=(H-720)/2;
+    float A=362,D=48;
+    if(Page==0){
+        Y+=322+N*57;
+        if(ReadySlot()&&N>=4){Y-=57*(N-4);A=N==4?209:145;if(N==5)X+=217;}
+    }else{
+        Y+=285+(N>=2?N-1:N)*57;
+        if(N==1||N==2){A=177;if(N==2)X+=185;}
+    }
+    return FBox2D(FVector2D(X,Y),FVector2D(X+A,Y+D));
+}
 int32 FRailSession::Rows()const
 {
+    if(Page==0)return ReadySlot()?6:4;
     if(Page==12||Page==15){
         int N=0;while(RailKey::Tabs[KeyTab][N]!=RailKey::Count)++N;
         return N;
@@ -48,9 +62,11 @@ FString FRailSession::Label(int32 N)const
 {
     switch(Page){
     case 0:{
-        const TCHAR* Lines[]={TEXT("Новый рейс"),TEXT("Загрузить рейс"),TEXT("Настройки"),TEXT("Управление"),TEXT("Сетевая игра"),TEXT("Выйти")};return Lines[N];}
+        const TCHAR* Lines[]={TEXT("Продолжить рейс"),TEXT("Новый рейс"),TEXT("Игра по сети"),TEXT("Настройки"),TEXT("Удалить рейс"),TEXT("Выход")};
+        return Lines[ReadySlot()?N:N==3?5:N+1];}
     case 3:{
-        const TCHAR* Lines[]={TEXT("Продолжить"),TEXT("Сохранить как…"),TEXT("Настройки"),TEXT("Управление"),TEXT("Главное меню"),TEXT("Выйти")};return Lines[N];}
+        const TCHAR* Lines[]={TEXT("Продолжить рейс"),TEXT("Сохранить"),TEXT("Сохранить как…"),TEXT("Сохранить и выйти в меню"),TEXT("Настройки"),TEXT("Выйти из игры")};
+        return Guest&&N==3?TEXT("Выйти в меню"):Lines[N];}
     case 4:{
         const TCHAR* Lines[]={TEXT("Дальность, м"),TEXT("Тени"),TEXT("Детали поверхностей"),TEXT("Отражения"),TEXT("Объёмный туман"),TEXT("Осадки"),TEXT("Угол обзора"),TEXT("Чувствительность"),TEXT("Звук, %"),TEXT("Подсказки"),TEXT("Назначение клавиш")};
         return Lines[N];
@@ -67,7 +83,7 @@ FString FRailSession::Label(int32 N)const
     case 11:return N?TEXT("Главное меню"):TEXT("Загрузить рейс");
     case 12:case 15:return RailKey::Bindings[RailKey::Tabs[KeyTab][N]].Name;
     case 13:return N?TEXT("Удалить рейс"):TEXT("Отмена");
-    case 14:return N?TEXT("Перезаписать"):TEXT("Отмена");
+    case 14:return N?(NewConfirm?TEXT("Начать заново"):TEXT("Перезаписать")):TEXT("Отмена");
     default:return TEXT("Назад");
     }
 }
@@ -79,17 +95,25 @@ void FRailSession::Choose(int Step)
 {
     int N=Row;
     if(Page==0){
-        if(!N)Start(false);
-        if(N==1)Menu(9);
-        if(N==2)Menu(4);
-        if(N==3)Menu(15);
-        if(N==4){Menu(17);HostIP.Reset();Code.Reset();}
-        if(N==5)Quit=true;
+        int Action=ReadySlot()?N:N==3?5:N+1;
+        if(Action==0)Start(true);
+        if(Action==1){
+            if(ReadySlot()){NewConfirm=true;Menu(14);}else Start(false);
+        }
+        if(Action==2){Menu(17);HostIP.Reset();Code.Reset();}
+        if(Action==3)Menu(4);
+        if(Action==4){TitleDelete=true;Menu(13);}
+        if(Action==5)Quit=true;
     }else if(Page==3){
-        if(N==4&&Linked){Disconnect();return;}
-        if(N==1&&Guest){Say(TEXT("Рейс сохраняет ведущий"));return;}
-        if(N==5)Quit=true;
-        else {int Pages[]={2,8,4,15,0};Menu(Pages[N]);}
+        if(!N)Menu(2);
+        else if((N==1||N==2)&&Guest)Say(TEXT("Рейс сохраняет ведущий"));
+        else if(N==2)Menu(8);
+        else if(N==4)Menu(4);
+        else if(N==5)Quit=true;
+        else if(!Guest&&!Save(Slot))Say(TEXT("Ошибка записи"));
+        else if(N==1){Menu(2);Say(TEXT("Рейс сохранён"));}
+        else if(Linked)Disconnect();
+        else Menu(0);
     }else if(Page==4){
         if(N==10){Menu(12);return;}
         if(!N)Options[0]=FMath::Clamp(Options[0]+Step*20,80,400);
@@ -129,8 +153,9 @@ void FRailSession::Choose(int Step)
             Run.Cars.Add(Run.Park[J]);Run.Park.RemoveAt(J);Run.Cars.Last().Parked=-1;Say(TEXT("Вагон прицеплен"));
         }else Say(TEXT("Проверь запасы и состояние состава"));
     }else if(Page==8||Page==14){
-        if(Page==8){Slot=N;if(FPaths::FileExists(FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"))/TEXT("DesertRailNative")/FString::Printf(TEXT("run-%d.sav"),N+1))||SlotText[N]!=TEXT("Свободно")){Menu(14);return;}}
-        else if(!N){Menu(8);return;}
+        if(NewConfirm){NewConfirm=false;if(N)Start(false);else Menu(0);return;}
+        if(Page==8){Editing=Slot;Slot=N;if(FPaths::FileExists(FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"))/TEXT("DesertRailNative")/FString::Printf(TEXT("run-%d.sav"),N+1))||SlotText[N]!=TEXT("Свободно")){Menu(14);return;}}
+        else if(!N){Slot=Editing;Menu(8);return;}
         if(Save(Slot)){Menu(2);Say(TEXT("Рейс сохранён"));}else Say(TEXT("Ошибка записи"));
     }else if(Page==9){Slot=N;Start(true);}
     else if(Page==10){
@@ -140,7 +165,7 @@ void FRailSession::Choose(int Step)
         if(Src&&(N>=2||Dest<40)){--Src;++Dest;}
     }else if(Page==11)Menu(N?0:9);
     else if(Page==12||Page==15)Remap=RailKey::Tabs[KeyTab][N];
-    else if(Page==13){if(N)DeleteSlot(Slot);Menu(9);}
+    else if(Page==13){if(N)DeleteSlot(Slot);Menu(TitleDelete?0:9);TitleDelete=false;}
 
 }
 void FRailSession::Input(const FRailInput& I)
@@ -149,6 +174,10 @@ void FRailSession::Input(const FRailInput& I)
     float X=I.X/L.Scale,Y=I.Y/L.Scale,BaseY=(L.H-720)*.5f;
     const bool Controls=Page==12||Page==15;
     Hover=L.Hit(X,Y,Rows());
+    if(Page==0||Page==3){
+        Hover=-1;
+        for(int J=0;J<Rows();J++)if(MenuButton(J,L.W,L.H).IsInside(FVector2D(X,Y)))Hover=J;
+    }
     if(Remap<0&&Hover>=0&&(CursorX!=I.X||CursorY!=I.Y))Row=Hover;
     CursorX=I.X;CursorY=I.Y;
     int Over=X>=48&&X<434&&Y>=BaseY+149&&Y<BaseY+149+7*62?int((Y-BaseY-149)/62):-1;
@@ -184,6 +213,16 @@ void FRailSession::Input(const FRailInput& I)
         }
         if(Page==1){if(K==13||K==32||K==27||K==1){Menu(2);if(Voice.IsValid())Voice->Stop();}continue;}
         if(Page!=2){
+            if(Page==0){
+                int Index=-1;
+                if(K==1&&Y>=BaseY+234&&Y<BaseY+273&&X>=L.W*.09f&&X<L.W*.09f+362)Index=int((X-L.W*.09f)/73);
+                if(K==37||K==39)Index=(Slot+(K==37?4:1))%5;
+                if(Index>=0&&Index<5){Slot=Index;Row=0;return;}
+                if(K==46&&ReadySlot()){TitleDelete=true;Menu(13);return;}
+            }
+            if((Page==0||Page==3)&&K==Keys[RailKey::Help]&&K!=1&&K!=38&&K!=40){
+                ReturnPage=Page;Menu(15);return;
+            }
             if(Controls){
                 if(K==37||K==39||K==9){KeyTab=(KeyTab+(K==37?3:1))%4;Row=0;return;}
                 if(K==1&&X>=L.X&&X<L.X+L.Width&&Y>=L.Y-49&&Y<L.Y-6){
@@ -200,8 +239,8 @@ void FRailSession::Input(const FRailInput& I)
                 if(Page==4||Page==9||Page==15)Menu(ReturnPage);
                 else if(Page==8)Menu(3);
                 else if(Page==12)Menu(4);
-                else if(Page==13)Menu(9);
-                else if(Page==14)Menu(8);
+                else if(Page==13){Menu(TitleDelete?0:9);TitleDelete=false;}
+                else if(Page==14){if(!NewConfirm)Slot=Editing;Menu(NewConfirm?0:8);NewConfirm=false;}
                 else if(Page==11)Menu(0);
                 else if(Page)Menu(2);
                 return;
@@ -210,7 +249,7 @@ void FRailSession::Input(const FRailInput& I)
             else if(Page==9&&K==46){Slot=Row;Menu(13);return;}
             else if(K==13||(K==1&&Hover>=0)||((Page==4||Page==7)&&(K==37||K==39))){
                 if(K==1)Row=Hover;
-                if((Page==0&&Row==3)||(Page==3&&Row==3))ReturnPage=Page;
+
                 const bool Adjustable=(Page==4&&Row<10)||(Page==7&&(Row==3||Row==4));
                 if((K==37||K==39)&&!Adjustable)continue;
                 const float Split=Page==4?L.X+L.Width-66:L.X+L.Width*.5f;
@@ -299,6 +338,8 @@ bool FRailSession::Tick(const FRailInput& I,FRailFrame& Frame)
 void FRailSession::Preview(int Frame)
 {
     if(!Sandbox)return;
+    if(Frame==32&&ReadySlot())Row=1;
+    if(Frame==33&&NewConfirm){Row=1;Choose(1);}
     if(Frame==226){
         Run=FRailRun();Run.Clock=27;Run.Stock[2]=Run.Stock[3]=200;
         for(int Type:{4,6,1,7,0,3,5,2}){Menu(5);Row=Type;Choose(1);}
