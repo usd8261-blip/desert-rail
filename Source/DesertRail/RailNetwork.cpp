@@ -38,7 +38,7 @@ void ARailEngine::RequestAction_Implementation(int Kind,int Id)
     if(!Host||!Host->Core)return;
     auto& S=*Host->Core;
     if(Kind==0){
-        for(auto& Site:S.Sites)if(Site.Id==Id&&!S.Run.Loot.Contains(Id)&&FVector::Dist2D(CrewPos,Site.At+FVector(0,Site.Kind>=10?24:0,0))<4){
+        for(auto& Site:S.Sites)if(Site.Id==Id&&!S.Run.Loot.Contains(Id)&&FVector::Dist(CrewPos,Site.LootPoint())<4){
             S.Run.Loot.Add(Id);ReceiveItem(0,Id);return;
         }
     }
@@ -62,7 +62,7 @@ void FRailSession::Connect()
         FURL URL;
         URL.Port=38572;
         if(!Owner->GetWorld()->Listen(URL)){Say(TEXT("Не удалось открыть сервер"));return;}
-        Linked=true;Menu(2);Say(TEXT("Сервер открыт   /   F8 завершить сеанс"));
+        Linked=true;Menu(2);Say(FString(TEXT("Сервер открыт. Закрыть сеанс — "))+Cap(RailKey::Leave));
     }else{
         FIPv4Address Addr;
         if(!FIPv4Address::Parse(HostIP,Addr)){Say(TEXT("Укажи IPv4 ведущего"));return;}
@@ -91,7 +91,7 @@ void FRailSession::Network(float Dt,const FRailInput& I)
     if(!Linked&&!Guest)return;
     auto* State=World->GetGameState<ARailWorld>();
     if(!State)return;
-    bool Talk=I.Focus&&I.Held[75]&&Page==2&&!Panel&&!Sandbox;
+    bool Talk=I.Focus&&I.Held[Keys[RailKey::Voice]]&&Page==2&&!Panel&&!Sandbox;
     if(Talk!=Speaking){
         Speaking=Talk;
         CastChecked<APlayerController>(Owner->GetController())->ToggleSpeaking(Talk);

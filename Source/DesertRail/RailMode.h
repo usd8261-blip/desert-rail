@@ -33,6 +33,7 @@ class ARailHUD : public AHUD
     GENERATED_BODY()
 public:
     virtual void DrawHUD() override;
+    UCanvas* Surface()const{return Canvas;}
     class FRailSession* Session=nullptr;
     UPROPERTY() TArray<class UTextureRenderTarget2D*> Mirrors;
     bool ShowMirrors=false;

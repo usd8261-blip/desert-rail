@@ -6,6 +6,9 @@
 namespace RailLand
 {
 constexpr int Cell=4;
+// site2 has a 12 m descent. The chamber below the surface has its own ceiling.
+float BunkerOffset(float X){return FMath::Abs(FMath::Fmod(X,4560.f)-1440.f);}
+bool Ramp(float X,float Y){return Y>=16&&Y<28&&BunkerOffset(X)<4;}
 float Smooth(float V){V=FMath::Clamp(V,0.f,1.f);return V*V*(3-2*V);}
 float Random(uint64 Seed,int X,int Y)
 {
@@ -96,6 +99,8 @@ void FRailSession::Clearance(float D,float& West,float& East)const
 float FRailSession::Ground(float X,float Y)const
 {
     using namespace RailLand;
+    if(Ramp(X,Y))return (16-Y)/3.f;
+    if(Y>=28&&Y<48&&BunkerOffset(X)<8)return -4.f;
     if(FMath::Abs(Y)<6)return 0;
     if(FMath::Abs(Y)<28&&(X<0||FMath::Abs(FMath::Fmod(X,2280.f)-1196)>=48))return 0;
     int J=FMath::FloorToInt(X/Cell),I=FMath::FloorToInt(Y/Cell);
@@ -147,6 +152,7 @@ void FRailSession::UploadGround(URailMesh* Mesh,bool Hidden)
     for(int J=0;J<Width-1;J++){
         for(int I=0;I<Width-1;I++){
             int K=J*Width+I;
+            if(Ramp(Grid[K].X+Origin+Cell/2,Grid[K].Y+Cell/2))continue;
             Triangle(Grid[K],Grid[K+Width],Grid[K+1]);
             Triangle(Grid[K+Width+1],Grid[K+1],Grid[K+Width]);
         }

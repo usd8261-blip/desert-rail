@@ -90,6 +90,28 @@ void FRailSession::Refresh()
         SlotText[I]=Load(I,Data)?FString::Printf(TEXT("День %d   /   %.2f км   /   %d ваг."),Data.Day,Data.Train*.001f,Data.Cars.Num()):TEXT("Свободно");
     }
 }
+void FRailSession::DefaultKeys()
+{
+    for(int I=0;I<RailKey::Count;++I)Keys[I]=RailKey::Bindings[I].Code;
+}
+void FRailSession::Bind(int Action,int Key)
+{
+    for(int& Other:Keys)if(Other==Key){Other=Keys[Action];break;}
+    Keys[Action]=Key;
+}
+void FRailSession::ReadOptions(const TArray<uint8>& Data)
+{
+    const bool LegacyKeys=Data.Num()==sizeof(Options)+12*sizeof(int32);
+    if(!LegacyKeys&&Data.Num()!=sizeof(Options)+sizeof(Keys))return;
+    int32 Values[10+RailKey::Count]={};
+    FMemory::Memcpy(Values,Data.GetData(),Data.Num());
+    for(int I=0;I<10;I++)if(Values[I]<0||Values[I]>400)return;
+    if(Values[0]<60||Values[6]<60||Values[6]>110)return;
+    FMemory::Memcpy(Options,Values,sizeof(Options));
+    DefaultKeys();
+    const int Total=LegacyKeys?12:RailKey::Count;
+    for(int I=0;I<Total;I++)if(RailKey::Supported(Values[10+I]))Bind(I,Values[10+I]);
+}
 void FRailSession::SaveOptions(bool Write)
 {
     if(Sandbox)return;
@@ -97,13 +119,7 @@ void FRailSession::SaveOptions(bool Write)
     TArray<uint8> Data;
     if(Write){
         Data.Append((uint8*)Options,sizeof(Options));Data.Append((uint8*)Keys,sizeof(Keys));WriteFile(Path,Data);
-    }else if(FFileHelper::LoadFileToArray(Data,*Path)&&Data.Num()==sizeof(Keys)+sizeof(Options)){
-        int32 Values[22];FMemory::Memcpy(Values,Data.GetData(),sizeof(Values));
-        for(auto V:Values)if(V<0||V>400)return;
-        for(int I=10;I<22;I++)if(Values[I]<1||Values[I]>255)return;
-        if(Values[0]<60||Values[6]<60||Values[6]>110)return;
-        FMemory::Memcpy(Options,Values,sizeof(Options));FMemory::Memcpy(Keys,Values+10,sizeof(Keys));
-    }
+    }else if(FFileHelper::LoadFileToArray(Data,*Path))ReadOptions(Data);
 }
 FRailSession::FRailSession(ARailEngine* InOwner,bool Test):Owner(InOwner),Sandbox(Test)
 {
@@ -116,6 +132,7 @@ FRailSession::FRailSession(ARailEngine* InOwner,bool Test):Owner(InOwner),Sandbo
         M.SetNumUninitialized(B.Num()/20);FMemory::Memcpy(M.GetData(),B.GetData(),B.Num());
     }
     UE_LOG(LogTemp,Display,TEXT("NATIVE_MODELS %d"),Models.Num());
+    DefaultKeys();
     SaveOptions(false);
     if(!Sandbox){
         FString Home=FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"));

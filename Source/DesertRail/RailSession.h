@@ -1,5 +1,6 @@
 #pragma once
 #include "RailBridge.h"
+#include "RailKeys.h"
 
 struct FRailCar
 {
@@ -27,7 +28,21 @@ struct FRailRun
     void Serialize(FArchive& Ar);
 };
 struct FRailWalker {FVector At;float Cool=0;};
-struct FRailSite {int32 Id,Kind;FVector At;};
+struct FRailSite
+{
+    int32 Id,Kind;
+    FVector At;
+    int Architecture()const
+    {
+        int Variant=FMath::Abs(Id)%3;
+        return Kind==0 && Variant ? 19+Variant : Kind;
+    }
+    FVector LootPoint()const
+    {
+        return At+(Kind==12?FVector(0,40,-4):FVector(0,Kind>=10?24:0,0));
+    }
+    bool Contains(FVector Point,bool Shelter)const;
+};
 struct FRailVertex {FVector Pos;int8 NX,NY,NZ,Tag;uint8 R,G,B,A;};
 static_assert(sizeof(FRailVertex)==20,"Bad mesh layout");
 struct FRailLayer
@@ -68,7 +83,13 @@ private:
     FVector Player=FVector::ZeroVector,Eye=FVector::ZeroVector;
     FRotator Camera=FRotator::ZeroRotator;
     int32 Page=0,Panel=0,Row=0,Slot=0,From=0,Item=0,Editing=-1,Drag=-1,Channel=0,Remap=-1;
-    int32 Keys[12]={87,83,65,68,69,32,67,73,70,84,86,66};
+    int32 Keys[RailKey::Count]={};
+    int KeyTab=0,Conflict=-1;
+    void DefaultKeys();
+    void Bind(int Action,int Key);
+    void ReadOptions(const TArray<uint8>& Data);
+    void TestKeys();
+    FString Cap(int Action)const{return KeyCap(Keys[Action]);}
     int32 Options[10]={220,1,1,1,1,1,85,10,75,1};
     int32 Order[7]={0,1,2,3,4,5,6};
     float Time=0,Speed=0,Yaw=0,Pitch=-12,Jump=0,Spawn=0,Hit=0,Flash=0,MessageTime=0,Cut=0,Intro=0,Angle=0,Roll=0,Note=0,VoiceDelay=0;
@@ -84,6 +105,7 @@ private:
     void DeleteSlot(int Index);
     void Start(bool Resume);
     void Menu(int32 Next);
+    int Cost(int N,int Resource)const;
     void Choose(int32 Step);
     void Input(const FRailInput& I);
     void Simulate(const FRailInput& I,float Dt);

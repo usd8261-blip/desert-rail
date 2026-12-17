@@ -334,12 +334,12 @@ void ARailEngine::Tick(float Dt)
     Present(F,Hud);
     if(CheckRun)
     {
-        if(Frames==27||Frames==52||Frames==86||Frames==130||Frames==151||Frames==180||Frames==220||Frames==249||Frames==281||Frames==313||Frames==344||Frames==376||Frames==408||Frames==440||Frames==472)
+        if(Frames==27||Frames==52||Frames==86||Frames==130||Frames==151||Frames==180||Frames==220||Frames==249||Frames==281||Frames==313||Frames==344||Frames==376||Frames==408||Frames==440||Frames==472||(Frames>=501&&Frames<=942&&(Frames-501)%24==0))
         {
             UE_LOG(LogTemp,Display,TEXT("RAIL_TEST %d page=%d panel=%d train=%d speed=%.1f vertices=%u dt=%.3f"),Frames,F.Page,F.Panel,F.Has(14),F.Look.Z,F.End[3],Dt);
             FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("Port%d.png"),Frames),false,false);
         }
-        int Limit=FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))?1600:490;
+        int Limit=FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))?1600:948;
         if(Frames==Limit) UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);
     }
 }

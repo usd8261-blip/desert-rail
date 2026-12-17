@@ -28,125 +28,328 @@ const FPrologueCard Cards[]={
     {132.00f,TEXT("ПЫЛЬНЫЙ ПЕРЕГОН   /   ГЛАВА ПЕРВАЯ"),TEXT("Последний сигнал")},
 };
 }
+#include "Engine/Canvas.h"
+#include "CanvasItem.h"
+#include "Styling/CoreStyle.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Fonts/FontMeasure.h"
+
 void FRailSession::Draw(ARailHUD& H,float Width,float Height)
 {
-    float S=FMath::Min(Width/1200,Height/720),W=Width/S,B=Height/S;
-    const FLinearColor Ink(.005f,.011f,.019f,.93f),Paper(.92f,.93f,.89f),Gold(1,.42f,.09f),Mint(.17f,.83f,.68f),Muted(.47f,.61f,.69f),Tile(.025f,.045f,.061f,.9f);
-    auto Rect=[&](float X,float Y,float A,float D,FLinearColor C){H.DrawRect(C,X*S,Y*S,A*S,D*S);};
-    auto Text=[&](float X,float Y,float Size,const FString& Line,FLinearColor C){
-        auto* Font=GEngine->GetLargeFont();
-        float A=0,D=0;
-        H.GetTextSize(TEXT("ПдHg"),A,D,Font,1.f);
-        H.DrawText(Line,C,X*S,Y*S,Font,S*Size/FMath::Max(1.f,D),false);
+    namespace Key=RailKey;
+    FRailLayout L(Width,Height,Page);
+    const float S=L.Scale,W=L.W,B=L.H,Y0=(B-720)*.5f;
+    using Color=FLinearColor;
+    const Color Ink(.005f,.009f,.014f,.95f),White(1,.963f,.85f),Gold(1,.54f,.115f),
+        Jade(.21f,.80f,.63f),Fog(.54f,.62f,.66f),Rust(1,.23f,.16f),Blue(.16f,.61f,.96f),
+        Line(.72f,.81f,.86f,.18f),Glass(.004f,.009f,.013f,.78f),Tile(.035f,.055f,.065f,.8f);
+    auto Rect=[&](float X,float Y,float A,float D,Color C){if(A>0&&D>0)H.DrawRect(C,X*S,Y*S,A*S,D*S);};
+    auto Stroke=[&](float X,float Y,float A,float D,Color C,float Thickness=2.f){H.DrawLine(X*S,Y*S,A*S,D*S,C,Thickness*S);};
+    auto Shade=[&](float X,float Extent,float Strength){
+        for(int I=0;I<128;I++){
+            float U=(I+.5f)/128;
+            float Pixel=FMath::RoundToFloat((X+Extent*I/128)*S);
+            Rect(Pixel/S,0,(FMath::RoundToFloat((X+Extent*(I+1)/128)*S)-Pixel)/S,B,Color(.003f,.006f,.009f,Strength*(1-FMath::SmoothStep(0.f,1.f,U))));
+        }
     };
-    auto CentreText=[&](float Y,const FString& T){
-        float A=0,D=0;
-        H.GetTextSize(T,A,D,GEngine->GetLargeFont(),1.f);
-        float Length=A*21/FMath::Max(1.f,D);
-        Rect((W-Length)/2-18,Y-8,Length+36,39,Ink);
-        Text((W-Length)/2,Y,21,T,Paper);
+    auto Measure=FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+    auto Font=[&](float Size,int Weight){
+        return FCoreStyle::GetDefaultFontStyle(Weight==3?TEXT("BlackItalic"):Weight==2?TEXT("Black"):Weight?TEXT("Bold"):TEXT("Regular"),
+            FMath::Max(7,FMath::RoundToInt(Size*S*.75f)));
     };
-    if(Page==16||Page==17){
-        Rect(130,100,W-260,500,Ink);
-        Text(175,145,35,Page==16?TEXT("Открыть рейс для друзей"):TEXT("Подключиться к рейсу"),Paper);
-        if(Page==17)Text(175,219,24,TEXT("IPv4     ")+HostIP,Row==0?Gold:Muted);
-        Text(175,280,24,TEXT("Код рейса     ")+Code,Row==1||Page==16?Gold:Muted);
-        Text(175,374,19,TEXT("6 цифр     /     До 4 игроков по локальной сети или VPN"),Paper);
-        Text(175,410,19,TEXT("Только для доверенной сети. UDP 38572. Код передаётся открыто."),Muted);
-        Text(175,500,20,TEXT("Tab    Поле          Enter    Продолжить          Esc    Назад"),Gold);
-    }else if(Page==1){
-        const FPrologueCard* Card=Cards;
-        for(auto& K:Cards)if(Intro>=K.At)Card=&K;
-        Rect(0,0,W,68,Ink);Rect(0,B-205,W,205,Ink);
-        Text(54,22,18,TEXT("ПЫЛЬНЫЙ ПЕРЕГОН     /     ПРОЛОГ"),Gold);
-        Text(W-250,22,18,TEXT("Enter    Пропустить"),Muted);
-        Text(65,B-178,19,Card->Title,Gold);
-        TArray<FString> Lines;FString(Card->Body).ParseIntoArrayLines(Lines);
-        for(int J=0;J<Lines.Num();J++)Text(64,B-140+32*J,26,Lines[J],Paper);
-        Rect(0,B-4,W*Intro/136,4,Gold);return;
+    auto Len=[&](const FString& T,float Size,int Weight=1){
+        return Measure->Measure(T,Font(Size,Weight)).X/S;
+    };
+    auto Text=[&](float X,float Y,float Size,const FString& T,Color C,int Weight=1,float Anchor=0.f,float Max=0.f){
+        auto Info=Font(Size,Weight);
+        float A=Measure->Measure(T,Info).X/S;
+        if(Max>0&&A>Max){Info=Font(Size*Max/A,Weight);A=Measure->Measure(T,Info).X/S;}
+        FCanvasTextItem Glyph(FVector2D(FMath::RoundToFloat((X-A*Anchor)*S),FMath::RoundToFloat(Y*S)),FText::FromString(T),Info,C);
+        // UE 4.27 checks the UFont cache type even with a Slate typeface.
+        Glyph.Font=GEngine->GetLargeFont();
+        H.Surface()->DrawItem(Glyph);
+    };
+    auto Chip=[&](float X,float Y,const FString& T,Color C){
+        float A=FMath::Max(25.f,Len(T,14)+14);
+        Rect(X,Y+2,A,23,Color(.01f,.018f,.024f));Rect(X,Y,A,22,C);
+        Text(X+A/2,Y+2,14,T,Ink,1,.5f);return A;
+    };
+    auto Prompt=[&](float Y,const FString& T,Color C){
+        float A=FMath::Min(W-108,Len(T,17)+42);
+        Rect((W-A)/2,Y,A,43,Ink);Rect((W-A)/2,Y,3,43,C);
+        Text(W/2,Y+10,17,T,White,1,.5f,A-20);
+    };
+    auto Chevron=[&](float X,float Y,float Direction,Color C){
+        Stroke(X,Y-6,X+Direction*6,Y,C);Stroke(X+Direction*6,Y,X,Y+6,C);
+    };
+    auto Ring=[&](float X,float Y,float R,Color C,float Thickness){
+        for(int J=0;J<24;J++){
+            float A=PI*J/12,D=PI*(J+1)/12;
+            Stroke(X+R*FMath::Cos(A),Y+R*FMath::Sin(A),X+R*FMath::Cos(D),Y+R*FMath::Sin(D),C,Thickness);
+        }
+    };
+    auto Logo=[&](float X,float Y){
+        for(float Side:{-1.f,1.f})Stroke(X+4*Side,Y,X+14*Side,Y+24,Gold,3);
+        for(int J=0;J<3;J++)Rect(X-7-4*J,Y+3+8*J,14+8*J,2.7f,Gold);
+    };
+    auto Num=[](int N){return FString::FromInt(N);};
+    const int Minutes=int(360+Run.Clock*9)%1440;
+    FString Clock=FString::Printf(TEXT("%02d:%02d"),Minutes/60,Minutes%60);
+    FString Km=FString::Printf(TEXT("%.2f км"),Run.Train*.001f);
+    if(Page==1||(Cut>0&&Page==2)){
+        Rect(0,0,W,68,Ink);Rect(0,B-184,W,184,Ink);
+        Logo(59,21);
+        Text(93,23,16,Page==1?TEXT("ПРОЛОГ"):TEXT("ПОСЛЕДНИЙ СИГНАЛ"),White);
+        Text(W-50,23,16,TEXT("Enter    Пропустить"),Fog,1,1);
+        if(Page==1){
+            const FPrologueCard* Card=Cards;
+            for(auto& K:Cards)if(Intro>=K.At)Card=&K;
+            Text(W/2,B-159,15,Card->Title,Gold,1,.5f);
+            TArray<FString> Lines;FString(Card->Body).ParseIntoArrayLines(Lines);
+            for(int J=0;J<Lines.Num();J++)Text(W/2,B-118+32*J,24,Lines[J],White,0,.5f,W-120);
+            Rect(0,B-4,W*Intro/136,4,Gold);
+        }else Text(W/2,B-114,32,TEXT("Северная. Площадь у школы"),White,2,.5f);
+        return;
     }
-    if(Page!=2){
-        const TCHAR* Titles[]={TEXT("Пыльный перегон"),TEXT(""),TEXT(""),TEXT("Пауза"),TEXT("Настройки"),TEXT("Вагоны"),TEXT("Мебель"),TEXT("Состав"),TEXT("Сохранить рейс"),TEXT("Выбрать рейс"),TEXT("Склад"),TEXT("Рейс окончен"),TEXT("Управление"),TEXT("Удалить рейс?"),TEXT("Заменить рейс?"),TEXT("Памятка")};
-        Rect(0,0,552,B,Ink);Rect(48,44,35,3,Gold);
-        Text(96,34,17,TEXT("СЕВЕРНАЯ      /      ПОСЛЕДНИЙ СИГНАЛ"),Mint);
-        Text(46,66,Page==0?47:41,Titles[Page],Paper);
-        if(Page==5||Page==6||Page==7||Page==10)Text(50,130,19,FString::Printf(TEXT("Доски  %d     Металл  %d     Канистры  %d"),Run.Stock[2],Run.Stock[3],Run.Stock[4]),Gold);
-        if(Page==13||Page==14)Text(50,130,20,SlotText[Slot],Gold);
-        if(Page==0)Text(50,480,19,TEXT("F9    Подключиться к друзьям"),Mint);
-        if(Page==0)Text(50,135,18,TEXT("ИСТОРИЯ КОЛИ     /     ГЛАВА 01"),Muted);
-        int HeightRow=Rows()>9?35:48,Top=Rows()>9?140:192;
+    if(Page==16||Page==17){
+        const float X=W/2-282;
+        Rect(0,0,W,B,Glass);Rect(X-48,Y0+74,660,572,Ink);
+        Text(X,Y0+108,15,TEXT("СОВМЕСТНЫЙ РЕЙС     /     2–4 ИГРОКА"),Gold);
+        Text(X,Y0+142,32,Page==16?TEXT("Пригласить друзей"):TEXT("Войти в рейс"),White,2);
+        auto Field=[&](float Y,const FString& Name,const FString& Value,bool Active){
+            Rect(X,Y,564,66,Tile);Rect(X,Y,3,66,Active?Gold:Line);
+            Text(X+18,Y+8,14,Name,Fog);Text(X+18,Y+30,21,Value+(Active&&FMath::Fmod(Time,1.f)<.55f?TEXT("|"):TEXT("")),White);
+        };
+        if(Page==17)Field(Y0+218,TEXT("IPv4 ведущего"),HostIP,Row==0);
+        else Text(X,Y0+234,18,TEXT("Сообщите друзьям свой IPv4 и код рейса."),White,0);
+        Field(Y0+305,TEXT("Код рейса · 6 цифр"),Code,Page==16||Row==1);
+        Text(X,Y0+398,16,TEXT("Используйте доверенную локальную сеть или VPN."),Fog,0);
+        Text(X,Y0+423,16,TEXT("UDP 38572   /   Код передаётся открыто."),Fog,0);
+        Rect(X,Y0+469,564,57,Gold);
+        Text(W/2,Y0+484,20,Page==16?TEXT("Открыть рейс"):TEXT("Подключиться"),Ink,2,.5f);
+        Text(X,Y0+561,16,Page==17?TEXT("Tab   Сменить поле       Enter   Далее       Esc   Назад"):TEXT("Enter   Открыть рейс        Esc   Назад"),Fog);
+    }else if(Page==12||Page==15){
+        const float X=L.X,A=L.Width;
+        Rect(0,0,W,B,Glass);Rect(X-38,Y0+21,A+76,678,Ink);
+        Text(X,Y0+48,32,TEXT("Управление"),White,2);
+        Text(X+A,Y0+63,15,TEXT("Мышь   Обзор      /      Esc   Назад"),Fog,1,1);
+        for(int J=0;J<4;J++){
+            float U=X+J*A/4;
+            Rect(U,L.Y-49,A/4-4,40,KeyTab==J?Gold:Tile);
+            Text(U+A/8,L.Y-39,17,Key::Groups[J],KeyTab==J?Ink:White,1,.5f);
+        }
         for(int J=0;J<Rows();J++){
-            float Y=Top+J*HeightRow;
-            Rect(48,Y,458,HeightRow-4,J==Row?Gold:Tile);
-            Text(66,Y+(HeightRow-27)/2,21,Label(J),J==Row?Ink:Paper);
-            if(J==Row)Text(476,Y+(HeightRow-26)/2,20,TEXT("›"),Ink);
+            int Id=Key::Tabs[KeyTab][J];
+            float Y=L.Y+J*L.Step;
+            if(J==Row){Rect(X,Y,A,34,Tile);Rect(X,Y,3,34,Gold);}
+            else Rect(X,Y+34,A,1,Line);
+            Text(X+19,Y+7,17,Label(J),J==Row?Gold:White);
+            Text(X+A-24,Y+7,17,Cap(Id),J==Row?Gold:Jade,1,1);
         }
-        if(Page==15){
-            const TCHAR* Help[]={TEXT("W S    Тяга и тормоз     V    Реверс"),TEXT("C    Кабина    E    Действие    H    Гудок"),TEXT("B    Крафт    R    Состав и ремонт"),TEXT("I    Рюкзак    M    Карта    F    Фонарь"),TEXT("1    Еда    2    Вода    ЛКМ    Огонь"),TEXT("T    Радио    L    Свет    Q    Стрелка"),TEXT("В вагоне    G    Мебель    X    Крыша"),TEXT("O    Дверь    P    Цвет    Del    Разобрать"),TEXT("Стрелки    Двигать    Z Y U    Вращать"),TEXT("F6    Открыть рейс     F8    Закрыть")};
-            for(int J=0;J<10;J++)Text(52,260+36*J,20,Help[J],Paper);
+        Text(X,Y0+648,15,TEXT("Tab   Раздел      ↑ ↓   Выбор      Enter   Переназначить"),Fog);
+        Rect(X+A-216,Y0+638,216,42,Tile);
+        Text(X+A-108,Y0+650,15,TEXT("Home   Сбросить всё"),White,1,.5f);
+        if(Remap>=0){
+            Rect(0,0,W,B,Glass);Rect(W/2-330,B/2-102,660,204,Ink);
+            Text(W/2,B/2-79,17,Key::Bindings[Remap].Name,Gold,1,.5f);
+            FString Title=Conflict<0?TEXT("Нажмите новую клавишу"):Cap(Conflict)+TEXT(" — ")+Key::Bindings[Conflict].Name;
+            Text(W/2,B/2-31,27,Title,White,2,.5f,620);
+            Text(W/2,B/2+40,17,Conflict<0?TEXT("Esc   Отмена"):TEXT("Enter   Поменять местами          Esc   Отмена"),Fog,1,.5f);
         }
-        if(Page==9)Text(52,484,20,TEXT("Delete    Удалить выбранный рейс"),Gold);
-        Text(50,B-85,17,Page==0?TEXT("UNREAL ENGINE 4.27    /    C++    /    2.0.0"):TEXT("Enter    Выбрать         Esc    Назад"),Muted);
-    }else if(Cut>0){
-        Rect(0,0,W,76,Ink);Rect(0,B-92,W,92,Ink);
-        Text(60,B-68,32,TEXT("Северная    /    Площадь у школы"),Paper);
-        Text(W-235,B-60,18,TEXT("Enter    Пропустить"),Muted);
+    }else if(Page!=2){
+        const TCHAR* Titles[]={TEXT(""),TEXT(""),TEXT(""),TEXT("Пауза"),TEXT("Настройки"),TEXT("Сборка вагонов"),TEXT("Мебель"),TEXT("Управление составом"),TEXT("Сохранить рейс"),TEXT("Загрузить рейс"),TEXT("Склад"),TEXT("Рейс окончен"),TEXT(""),TEXT("Удалить рейс?"),TEXT("Заменить рейс?")};
+        bool Main=Page==0;
+        const float X=L.X,A=L.Width;
+        const bool Craft=Page==5||Page==6;
+        if(!Main)Rect(0,0,W,B,Craft?Color(.016f,.026f,.034f,.19f):Color(.003f,.005f,.008f,.36f));
+        Rect(0,0,Main?225:435,B,Ink);
+        Shade(Main?225:435,Main?510:Craft?175:492,.95f);
+        Logo(X+14,Y0+48);
+        Text(X+49,Y0+52,15,Main?TEXT("ГЛАВА  01     /     ПОСЛЕДНИЙ СИГНАЛ"):TEXT("ПЫЛЬНЫЙ ПЕРЕГОН"),Gold,2);
+        if(Main){
+            Text(X-3,Y0+93,71,TEXT("ПЫЛЬНЫЙ"),White,3);
+            Text(X-3,Y0+164,71,TEXT("ПЕРЕГОН"),Gold,3);
+            for(int J=0;J<3;J++)Stroke(X+318+J*13,Y0+233,X+337+J*13,Y0+185,Gold,6);
+        }else Text(X-1,Y0+86,36,Titles[Page],White,2);
+        if(Page==3)Text(X,Y0+150,18,FString::Printf(TEXT("День %d     ·     %s     ·     %s"),Run.Day,*Clock,*Km),Jade);
+        if(Page==5||Page==6||Page==7||Page==10)Text(X,Y0+153,16,FString::Printf(TEXT("Доски  %d      Металл  %d      Вода  %d      Канистры  %d"),Run.Stock[2],Run.Stock[3],Run.Stock[1],Run.Stock[4]),Jade);
+        if(Craft){
+            float Center=W*.73f;
+            const TCHAR* Tip[]={TEXT("Открытая площадка для груза"),TEXT("Запас воды на 12 порций"),TEXT("Улучшение двигателя и усиленный ремонт"),TEXT("Освещает путь при включённом питании"),TEXT("Здесь можно отдохнуть до утра"),TEXT("Хранит доски и металл"),TEXT("Выращивайте еду из запаса воды"),TEXT("Заряжает аккумулятор на стоянке")};
+            Text(Center,Y0+78,31,Label(Row),White,2,.5f);
+            Text(Center,Y0+127,17,Page==5?Tip[Row]:TEXT("Установка в текущем вагоне"),Fog,0,.5f);
+            bool Enough=Run.Stock[2]>=Cost(Row,0)&&Run.Stock[3]>=Cost(Row,1);
+            Text(Center,Y0+597,18,Enough?TEXT("Материалов хватает"):TEXT("Не хватает материалов"),Enough?Jade:Rust,1,.5f);
+        }
+        if(Page==13||Page==14)Text(X,Y0+151,18,SlotText[Slot],Gold);
+        if(Page==8||Page==9)Text(X,Y0+151,17,TEXT("Выберите один из пяти слотов"),Fog,0);
+        for(int J=0;J<Rows();J++){
+            float Y=L.Y+J*L.Step;
+            bool Pick=J==Row;
+            Color C=Pick?Ink:White;
+            if(Pick)Rect(X,Y,A,L.Step-4,Gold);
+            else if(!Main&&Page!=3)Rect(X,Y,A,L.Step-4,Tile);
+            else Rect(X,Y+L.Step-3,A,1,Line);
+            float Middle=Y+(L.Step-4)/2;
+            if(Main||Page==3){
+                if(Pick)Chevron(X+19,Middle,1,C);
+                Text(X+(Pick?44:15),Middle-13,21,Label(J),C,Pick?2:1);
+                if(Main&&J==4)Text(X+A-19,Middle-10,16,Cap(Key::Join),Pick?Ink:Jade,1,1);
+            }else if(Craft){
+                Text(X+17,Middle-11,18,Label(J),C);
+                for(int N=0;N<2;N++){
+                    int Need=Cost(J,N);
+                    Text(X+256+N*119,Middle-10,16,Num(Need)+(N?TEXT(" мет."):TEXT(" дос.")),Pick?Ink:Run.Stock[2+N]<Need?Rust:Fog);
+                }
+                if(Pick)Chevron(X+A-28,Middle,1,C);
+            }else if(Page==4&&J<10){
+                Text(X+15,Middle-10,17,Label(J),C);
+                bool Toggle=(J>0&&J<=5)||J==9;
+                FString V=Toggle?(Options[J]?TEXT("Вкл"):TEXT("Выкл")):Num(Options[J]);
+                if(!Toggle){
+                    float Progress=FMath::Clamp(float(Options[J]-(J==0?80:J==6?60:0))/(J==0?320:J==6?50:J==7?25:100),0.f,1.f);
+                    Rect(X+260,Middle-2,148,4,Pick?Color(.4f,.24f,.05f):Line);
+                    Rect(X+260,Middle-2,148*Progress,4,Pick?Ink:Jade);
+                }
+                Text(X+A-66,Middle-10,17,V,Pick?Ink:Jade,1,.5f);
+                Chevron(X+A-106,Middle,-1,C);Chevron(X+A-26,Middle,1,C);
+            }else{
+                Text(X+17,Middle-12,19,Label(J),C,1,0,A-68);
+                if(Pick)Chevron(X+A-28,Middle,1,C);
+            }
+        }
+        if(Main)Text(X,B-52,14,TEXT("ВЕРСИЯ  2.1.0"),Fog,1);
+        else Text(X,B-61,16,Page==9?TEXT("Enter   Играть      Del   Удалить      Esc   Назад"):Page==4||Page==7?TEXT("← →   Изменить      Enter   Выбрать      Esc   Назад"):TEXT("Enter   Выбрать        Esc   Назад"),Fog);
     }else if(Panel==1){
         const TCHAR* Names[]={TEXT("Консервы"),TEXT("Вода"),TEXT("Доски"),TEXT("Металл"),TEXT("Канистры"),TEXT("Патроны"),TEXT("Батарейки")};
-        Rect(0,0,410,B,Ink);Text(36,37,35,TEXT("Рюкзак"),Paper);
+        const TCHAR* Notes[]={TEXT("Восстанавливают сытость и здоровье"),TEXT("Утоляет жажду и охлаждает котёл"),TEXT("Для вагонов и мебели"),TEXT("Для ремонта и сборки вагонов"),TEXT("В каждой по 25 литров топлива"),TEXT("Один патрон на выстрел"),TEXT("Для карманного фонаря")};
+        Rect(0,0,480,B,Ink);
+        Text(48,Y0+49,37,TEXT("Рюкзак"),White,2);
+        Text(48,Y0+107,16,FString::Printf(TEXT("Заряд фонаря   %d%%"),int(Run.Charge)),Jade);
         for(int J=0;J<7;J++){
-            int N=Order[J];float Y=96+J*56;
-            Rect(36,Y,339,50,J==Item?Gold:Tile);
-            Text(52,Y+12,21,FString::Printf(TEXT("%d     %s"),J+1,Names[N]),J==Item?Ink:Paper);
-            Text(315,Y+12,21,FString::FromInt(Run.Stock[N]),J==Item?Ink:Mint);
+            int N=Order[J];float Y=Y0+149+J*62;
+            Rect(48,Y,386,56,J==Item?Gold:Tile);
+            Text(66,Y+17,17,Num(J+1),J==Item?Ink:Fog);
+            Text(113,Y+15,20,Names[N],J==Item?Ink:White);
+            Text(411,Y+15,20,Num(Run.Stock[N]),J==Item?Ink:Jade,2,1);
         }
-        Text(448,40,19,TEXT("ОСМОТР ПРЕДМЕТА"),Mint);
-        Text(448,72,33,Names[Order[Item]],Paper);
-        Text(38,B-78,20,FString::Printf(TEXT("Фонарь   %d%%"),int(Run.Charge)),Mint);
-        Text(448,B-78,19,TEXT("ЛКМ    Перетащить в списке или вращать модель"),Paper);
-        Text(38,B-44,18,TEXT("Esc    Закрыть"),Muted);
+        float Center=(W+480)/2;
+        Text(Center,Y0+60,32,Names[Order[Item]],White,2,.5f);
+        Text(Center,Y0+109,18,Notes[Order[Item]],Fog,0,.5f);
+        Text(48,B-86,16,TEXT("ЛКМ   Изменить порядок"),White);
+        Text(48,B-54,16,TEXT("Esc   Закрыть"),Fog);
+        Text(Center,B-68,16,TEXT("Удерживайте ЛКМ, чтобы вращать предмет"),White,1,.5f);
     }else if(Panel==2){
-        Rect(110,62,W-220,B-124,Ink);Text(162,100,34,TEXT("Карта железной дороги"),Paper);
+        const float X=W/2-385;
+        Rect(0,0,W,B,Glass);Rect(X-40,Y0+45,850,630,Ink);
+        Text(X,Y0+86,32,TEXT("Карта маршрута"),White,2);
+        Text(X+770,Y0+96,20,Km,Gold,2,1);
         const TCHAR* Names[]={TEXT("Город"),TEXT("Северная"),TEXT("Тоннель"),TEXT("Озеро"),TEXT("Вокзал"),TEXT("Мост"),TEXT("Бункер"),TEXT("Затопленная деревня"),TEXT("Больница"),TEXT("Лёд"),TEXT("Блокпост"),TEXT("Нефтебаза")};
         int Places[]={144,404,793,967,1040,1196,1440,1696,1960,2140,2424,3320};
         int J=0;
         for(int K=int(Run.Train/4560);K<int(Run.Train/4560)+3&&J<8;K++)for(int N=0;N<12&&J<8;N++){
             if(N==1&&K)continue;
             int D=Places[N]+K*4560-int(Run.Train);if(D<-45)continue;
-            int Y=177+J*48;Rect(178,Y,3,48,Muted);Rect(172,Y+9,15,15,Gold);
-            Text(218,Y,23,Names[N],Paper);Text(W-368,Y,22,FString::Printf(TEXT("%+d м"),D),Mint);J++;
+            float Y=Y0+176+J*52;
+            if(J<7)Rect(X+10,Y+10,2,52,Fog);
+            Rect(X+4,Y+5,14,14,J?Jade:Gold);
+            Text(X+56,Y,20,Names[N],J?White:Gold);
+            Text(X+770,Y,19,FString::Printf(TEXT("%+d м"),D),J?Fog:Gold,1,1);
+            Rect(X+56,Y+37,714,1,Line);J++;
         }
-        Text(164,B-122,19,TEXT("Esc     Вернуться в рейс"),Muted);
+        Text(X,Y0+612,16,TEXT("Esc   Вернуться в рейс"),Fog);
     }else{
-        Rect(20,20,233,149,Ink);
-        auto Bar=[&](float Y,const TCHAR* Caption,float Value,FLinearColor C){
-            Text(34,Y,17,Caption,Paper);Rect(122,Y+7,111,6,Tile);Rect(122,Y+7,1.11f*FMath::Clamp(Value,0.f,100.f),6,C);
-        };
-        Bar(34,TEXT("Здоровье"),Run.Health,FLinearColor(1,.22f,.13f));Bar(59,TEXT("Сытость"),Run.Food,Gold);Bar(84,TEXT("Вода"),Run.Water,FLinearColor(.18f,.64f,1));
-        Text(34,112,17,FString::Printf(TEXT("1   Еда  %d      2   Вода  %d"),Run.Stock[0],Run.Stock[1]),Paper);
-        Text(34,137,17,FString::Printf(TEXT("Доски  %d      Металл  %d"),Run.Stock[2],Run.Stock[3]),Muted);
-        Rect(W-262,20,242,77,Ink);
-        int Minutes=int(360+Run.Clock*9)%1440;
-        Text(W-245,32,23,FString::Printf(TEXT("День %d    /    %02d:%02d"),Run.Day,Minutes/60,Minutes%60),Paper);
-        Text(W-245,65,17,FString::Printf(TEXT("Патроны %d    АКБ %d%%"),Run.Stock[5],int(Run.Battery)),Mint);
-        if(Linked)Text(30,242,18,TEXT("Сеть   /   K  Голос    F8  Выйти"),Gold);
-        if(!Aboard)Text(W/2-5,B/2-11,19,TEXT("+"),Paper);
-        Rect(W-304,B-170,284,150,Ink);
-        Text(W-284,B-155,42,FString::Printf(TEXT("%02d"),int(Speed*3.6f)),Paper);
-        Text(W-284,B-107,16,Run.Reverse?TEXT("НАЗАД"):TEXT("КМ/Ч"),Mint);
-        Text(W-181,B-145,23,FString::Printf(TEXT("%.2f км"),Run.Train*.001f),Paper);
-        Text(W-181,B-108,18,FString::Printf(TEXT("%.1f л"),Run.Fuel),Gold);
-        Rect(W-284,B-78,244,2,Gold);
-        Text(W-284,B-61,18,FString::Printf(TEXT("Поезд %d%%    Вагонов %d"),int(Run.Condition),Run.Cars.Num()),Paper);
+        // Keep the centre clear for signals, the cab mirrors and the sights.
+        const float Bottom=B-24;
+        Rect(24,22,247,62,Glass);
+        Text(40,31,15,TEXT("ДЕНЬ  ")+Num(Run.Day),Gold,2);
+        Text(40,53,18,Clock,White,2);
+        Rect(131,34,1,38,Line);
+        Text(148,31,14,TEXT("ПРОЙДЕНО"),Fog);
+        Text(148,53,18,Km,White,2,0,114);
         if(Run.Stage==1||Run.Stage==2){
-            Rect(20,181,300,45,Ink);
-            Text(34,193,18,Run.Stage==1?FString::Printf(TEXT("Северная    /    %d м"),int(Village-Run.Train)):FString(TEXT("Диктофон на площади у школы")),Gold);
+            Rect(24,92,336,43,Glass);Rect(24,92,3,43,Gold);
+            Text(40,103,17,Run.Stage==1?FString::Printf(TEXT("Северная   ·   %d м"),FMath::Abs(int(Village-Run.Train))):FString(TEXT("Диктофон на площади у школы")),White);
+        }
+        if(Linked){
+            Rect(24,143,300,35,Glass);
+            Text(40,151,15,Cap(Key::Voice)+(Speaking?TEXT("   В эфире       "):TEXT("   Голос       "))+Cap(Key::Leave)+TEXT("   Выйти"),Speaking?Jade:White,1,0,270);
+        }
+        if(!Aboard){
+            for(float D:{-1.f,1.f}){
+                Rect(W/2+(D<0?-10:4),B/2-1,6,2,White);
+                Rect(W/2-1,B/2+(D<0?-10:4),2,6,White);
+            }
+            Rect(W-229,22,205,62,Glass);
+            for(int J=0;J<3;J++){
+                Rect(W-212+J*8,49,5,16,Gold);Rect(W-211+J*8,44,3,5,Gold);
+            }
+            Text(W-178,36,26,Num(Run.Stock[5]),White,2,0,61);
+            Rect(W-107,33,1,39,Line);
+            Text(W-92,31,13,TEXT("Фонарь"),Lamp?Gold:Fog);
+            Text(W-92,52,16,Num(int(Run.Charge))+TEXT("%"),White);
+        }
+        Rect(24,Bottom-115,244,115,Glass);
+        auto Gauge=[&](float Y,const FString& Title,float Value,Color Tint){
+            Rect(40,Y+5,6,10,Tint);
+            Text(55,Y,15,Title,White);
+            Rect(137,Y+7,78,5,Line);Rect(137,Y+7,.78f*FMath::Clamp(Value,0.f,100.f),5,Tint);
+            Text(253,Y,15,Num(FMath::CeilToInt(Value)),Value<20?Rust:White,1,1);
+        };
+        Gauge(Bottom-101,TEXT("Здоровье"),Run.Health,Rust);
+        Gauge(Bottom-67,TEXT("Сытость"),Run.Food,Gold);
+        Gauge(Bottom-33,TEXT("Вода"),Run.Water,Blue);
+        if(Aboard){
+            float X=W-337,Y=Bottom-146;
+            Rect(X,Y,313,146,Glass);
+            for(int J=0;J<=36;J++){
+                float A=(150+J*6.66f)*PI/180,DX=FMath::Cos(A),DY=FMath::Sin(A);
+                float Radius=J%6?51:45;
+                Stroke(X+75+Radius*DX,Y+81+Radius*DY,X+75+58*DX,Y+81+58*DY,
+                    J<=Speed*3.6f/4?Gold:Fog,J%6?1.5f:3.f);
+            }
+            Text(X+75,Y+52,36,Num(int(Speed*3.6f)),White,2,.5f);
+            Text(X+75,Y+95,13,Run.Reverse?TEXT("НАЗАД"):TEXT("КМ/Ч"),Gold,2,.5f);
+            Text(X+151,Y+17,14,TEXT("ТОПЛИВО"),Fog);
+            Text(X+295,Y+15,17,FString::Printf(TEXT("%.1f л"),Run.Fuel),Run.Fuel<10?Rust:Gold,2,1,85);
+            Rect(X+151,Y+44,144,5,Line);Rect(X+151,Y+44,144*FMath::Clamp(Run.Fuel/100,0.f,1.f),5,Gold);
+            Text(X+151,Y+65,15,TEXT("Состав"),White);
+            Text(X+295,Y+65,16,Num(int(Run.Condition))+TEXT("%"),Run.Condition<35?Rust:Jade,1,1);
+            Text(X+151,Y+92,15,TEXT("Аккумулятор"),White);
+            Text(X+295,Y+92,16,Num(int(Run.Battery))+TEXT("%"),Jade,1,1);
+            Text(X+151,Y+118,14,TEXT("Вагонов   ")+Num(Run.Cars.Num()),Fog);
         }
         if(Options[9]){
-            if(!Hint.IsEmpty()&&!Aboard)CentreText(B-117,KeyCap(Keys[4])+TEXT("    ")+Hint);
-            Rect(20,B-64,760,44,Ink);
-            Text(36,B-52,18,Aboard?TEXT("W  Тяга     S  Тормоз     E  Выйти     C  Кабина     R  Состав     F1  Помощь     Esc  Меню"):TEXT("WASD  Ходьба     E  Действие     I  Рюкзак     M  Карта     F1  Помощь     Esc  Меню"),Paper);
+            if(Run.Food<45||Run.Water<45){
+                Rect(24,Bottom-155,244,36,Glass);
+                Text(37,Bottom-147,15,Cap(Key::Eat)+TEXT("  Еда ×")+Num(Run.Stock[0])+TEXT("     ")+Cap(Key::Drink)+TEXT("  Вода ×")+Num(Run.Stock[1]),White,1,0,216);
+            }
+            if(!Hint.IsEmpty()&&!Aboard)Prompt(B-156,Cap(Key::Use)+TEXT("    ")+Hint,Jade);
+            struct FTip{FString K,T;};
+            TArray<FTip> Tips;
+            auto Tip=[&](int Id,const TCHAR* Caption){Tips.Add({Cap(Id),Caption});};
+            if(Aboard){
+                Tip(Key::Forward,TEXT("Тяга"));Tip(Key::Back,TEXT("Тормоз"));Tip(Key::Use,TEXT("Выйти"));
+                if(Speed<.1f&&!Guest)Tip(Key::Manage,TEXT("Состав"));else Tip(Key::View,TEXT("Камера"));
+            }else if(CarAt()>=0){
+                Tip(Key::Door,TEXT("Дверь"));Tip(Key::Furniture,TEXT("Мебель"));Tip(Key::Roof,TEXT("Крыша"));Tip(Key::Paint,TEXT("Цвет"));
+            }else{
+                Tip(Key::Bag,TEXT("Рюкзак"));Tip(Key::Map,TEXT("Карта"));Tip(Key::Torch,TEXT("Фонарь"));
+                if(GapToTrain()<6&&Speed<.1f&&!Guest)Tip(Key::Build,TEXT("Верстак"));
+            }
+            Tip(Key::Help,TEXT("Клавиши"));Tips.Add({TEXT("Esc"),TEXT("Меню")});
+            auto TipWidth=[&](const FTip& T){return FMath::Max(25.f,Len(T.K,14)+14)+Len(T.T,15)+24;};
+            float Total=12;
+            for(const auto& T:Tips)Total+=TipWidth(T);
+            while(Total>W-(Aboard?606:560)&&Tips.Num()>2){Total-=TipWidth(Tips[Tips.Num()-3]);Tips.RemoveAt(Tips.Num()-3);}
+            float X=(W-Total)/2-(Aboard?34:0);
+            Rect(X,Bottom-45,Total,45,Glass);X+=14;
+            for(const auto& T:Tips){
+                float Size=Chip(X,Bottom-34,T.K,White);
+                Text(X+Size+7,Bottom-33,15,T.T,White);
+                X+=TipWidth(T);
+            }
         }
     }
-    if(MessageTime>0)CentreText(B-188,Message);
+    if(MessageTime>0)Prompt(Page==2?B-212:B-117,Message,Gold);
 }

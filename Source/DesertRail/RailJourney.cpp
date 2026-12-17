@@ -1,5 +1,6 @@
 #include "RailSession.h"
 #include "RailMode.h"
+#include "RailArchitecture.h"
 #include "Components/AudioComponent.h"
 
 namespace {
@@ -14,12 +15,25 @@ int32 FRailSession::CarAt()const
     int Index=FMath::RoundToInt((Centre(0)-Player.X)/8.15f);
     return Run.Cars.IsValidIndex(Index)&&FMath::Abs(Centre(Index)-Player.X)<3.6f?Index:-1;
 }
+bool FRailSite::Contains(FVector Point,bool Shelter)const
+{
+    FVector Local=Point-At;
+    if(At.Y<0)Local=-Local;
+    if(FMath::Abs(Local.X)>(Kind>=10?76.f:6.f))return false;
+    const float Pad=Shelter?0.f:.21f;
+    for(const auto& Area:BuildingAreas(Architecture())){
+        if(Area.Shelter!=Shelter)continue;
+        if(Local.X>Area.Left-Pad&&Local.X<Area.Right+Pad&&
+           Local.Y>Area.Front-Pad&&Local.Y<Area.Back+Pad)return true;
+    }
+    return false;
+}
 bool FRailSession::Inside()const
 {
     if(Aboard)return true;
     int C=CarAt();
     if(C>=0&&Player.Z<3&&Run.Cars[C].Kind>=4)return true;
-    for(auto& S:Sites)if(S.Kind==0&&Gap(Player,S.At)<3.25f)return true;
+    for(auto& S:Sites)if(S.Contains(Player,true))return true;
     FVector P=Player-FVector(Village,Rail(Village)+24,0);
     return P.Y>6&&P.Y<16&&P.X>-4&&P.X<8;
 }
@@ -35,11 +49,7 @@ bool FRailSession::Clear(FVector At)const
             if(L<3.43f&&Run.Cars[I].Kind>=4&&(L>.77f||Run.Cars[I].Closed||At.Y<Rail(At.X)))return false;
         }
     }
-    for(auto& S:Sites)if(S.Kind==0){
-        FVector H=At-S.At;
-        float Along=FMath::Abs(H.X),Across=FMath::Abs(H.Y);
-        if(Along<3.64f&&Across<3.64f&&(Along>3.04f||Across>3.04f)&&(Along>.72f||S.At.Y*H.Y>0))return false;
-    }
+    for(auto& S:Sites)if(S.Contains(At,false))return false;
     FVector V=At-FVector(Village,Rail(Village)+24,0);
     if(V.Y>5.8f&&V.Y<16.2f&&V.X>-4.2f&&V.X<8.2f){
         if(V.Y>15.8f||V.X<-3.8f||V.X>7.8f)return false;
@@ -89,8 +99,7 @@ void FRailSession::Interact(bool Do)
         Hint=TEXT("Расчистить путь");if(Do){Run.Fixed.Add(Sector);Run.Stock[2]+=3;}return;
     }
     for(auto& S:Sites){
-        bool Big=S.Kind>=10;
-        if(Gap(Player,S.At+FVector(0,Big?24:0,0))>(S.Kind==1?3.f:2.25f))continue;
+        if(FVector::Dist(Player,S.LootPoint())>(S.Kind==1?3.f:2.25f))continue;
         if(S.Kind==1){Hint=TEXT("Набрать воды из башни");if(Do)Run.Stock[1]+=4;return;}
         if(Run.Loot.Contains(S.Id)){Hint=TEXT("Ящик пуст");return;}
         Hint=TEXT("Забрать припасы");
@@ -235,7 +244,7 @@ void FRailSession::Simulate(const FRailInput& I,float Dt)
     }else{
         FRotator R(0,Yaw,0);
         FVector Dir=R.RotateVector(FVector(Down(0)-Down(1),Down(3)-Down(2),0)).GetSafeNormal();
-        FVector Step=Dir*Dt*(Riding?12.f:I.Held[16]?7.f:4.5f);
+        FVector Step=Dir*Dt*(Riding?12.f:I.Held[Keys[RailKey::Sprint]]?7.f:4.5f);
         FVector X=Player+FVector(Step.X,0,0);if(Clear(X))Player=X;
         FVector Y=Player+FVector(0,Step.Y,0);if(Clear(Y))Player=Y;
         float Tail=Run.Cars.Num()?Centre(Run.Cars.Num()-1)-3.5f:Run.Train-4.6f;

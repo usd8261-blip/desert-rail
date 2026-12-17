@@ -5,19 +5,24 @@
 namespace {
 const TCHAR* Cars[]={TEXT("Платформа"),TEXT("Цистерна"),TEXT("Мастерская"),TEXT("Прожектор"),TEXT("Крытый вагон"),TEXT("Склад"),TEXT("Теплица"),TEXT("Энергоблок"),TEXT("Стол"),TEXT("Шкаф"),TEXT("Стул"),TEXT("Сундук")};
 const int Costs[][2]={{4,6},{5,8},{7,9},{4,10},{8,8},{9,7},{7,6},{6,12},{3,1},{5,2},{2,0},{3,2}};
-const TCHAR* Controls[]={TEXT("Вперёд / тяга"),TEXT("Назад / тормоз"),TEXT("Влево"),TEXT("Вправо"),TEXT("Действие"),TEXT("Прыжок"),TEXT("Камера"),TEXT("Рюкзак"),TEXT("Фонарь"),TEXT("Радио"),TEXT("Реверс"),TEXT("Верстак")};
 }
 FString FRailSession::KeyCap(int K){
-    if(K==32)return TEXT("Пробел");
-    if(K==16)return TEXT("Shift");
-    if(K==17)return TEXT("Ctrl");
-    if(K>=48&&K<=90)return FString::Chr(K);
-    return FString::Printf(TEXT("VK %d"),K);
+    switch(K){
+    case 1:return TEXT("ЛКМ");case 2:return TEXT("ПКМ");case 4:return TEXT("СКМ");
+    case 5:return TEXT("М4");case 6:return TEXT("М5");case 8:return TEXT("Backspace");
+    case 16:return TEXT("Shift");case 17:return TEXT("Ctrl");case 32:return TEXT("Пробел");
+    case 33:return TEXT("PgUp");case 34:return TEXT("PgDn");case 35:return TEXT("End");case 36:return TEXT("Home");
+    case 37:return TEXT("←");case 38:return TEXT("↑");case 39:return TEXT("→");case 40:return TEXT("↓");
+    case 45:return TEXT("Ins");case 46:return TEXT("Del");case 190:return TEXT(".");
+    }
+    if(K>=112&&K<=123)return FString::Printf(TEXT("F%d"),K-111);
+    if(K>=96&&K<=105)return FString::Printf(TEXT("Num %d"),K-96);
+    return FString::Chr(K);
 }
 void FRailSession::Menu(int32 Next)
 {
     if((Next==4&&Page!=12)||(Next==9&&Page!=13))ReturnPage=Page;
-    Page=Next;Row=0;Panel=0;Hover=-1;Remap=-1;
+    Page=Next;Row=0;Panel=0;Hover=-1;Remap=Conflict=-1;KeyTab=0;
     if(Page==0||Page==8||Page==9)Refresh();
 }
 void FRailSession::Start(bool Resume)
@@ -32,24 +37,27 @@ void FRailSession::Start(bool Resume)
 }
 int32 FRailSession::Rows()const
 {
-    const int Sizes[]={5,0,0,6,11,8,4,8,5,5,4,2,12,2,2,1};
+    if(Page==12||Page==15){
+        int N=0;while(RailKey::Tabs[KeyTab][N]!=RailKey::Count)++N;
+        return N;
+    }
+    const int Sizes[]={6,0,0,6,11,8,4,8,5,5,4,2,0,2,2,0,0,0};
     return Sizes[Page];
 }
 FString FRailSession::Label(int32 N)const
 {
     switch(Page){
     case 0:{
-        const TCHAR* Lines[]={TEXT("Новый рейс"),TEXT("Загрузить рейс"),TEXT("Настройки"),TEXT("Управление"),TEXT("Выйти")};return Lines[N];}
+        const TCHAR* Lines[]={TEXT("Новый рейс"),TEXT("Загрузить рейс"),TEXT("Настройки"),TEXT("Управление"),TEXT("Сетевая игра"),TEXT("Выйти")};return Lines[N];}
     case 3:{
         const TCHAR* Lines[]={TEXT("Продолжить"),TEXT("Сохранить как…"),TEXT("Настройки"),TEXT("Управление"),TEXT("Главное меню"),TEXT("Выйти")};return Lines[N];}
     case 4:{
         const TCHAR* Lines[]={TEXT("Дальность, м"),TEXT("Тени"),TEXT("Детали поверхностей"),TEXT("Отражения"),TEXT("Объёмный туман"),TEXT("Осадки"),TEXT("Угол обзора"),TEXT("Чувствительность"),TEXT("Звук, %"),TEXT("Подсказки"),TEXT("Назначение клавиш")};
-        if(N==10)return Lines[N];
-        FString Val=(N>=1&&N<=5)||N==9?(Options[N]?TEXT("Вкл"):TEXT("Выкл")):FString::FromInt(Options[N]);
-        return FString::Printf(TEXT("%s      ‹  %s  ›"),Lines[N],*Val);}
+        return Lines[N];
+    }
     case 5:case 6:{
         int J=Page==5?N:N+8;
-        return FString::Printf(TEXT("%s      %d дос.   %d мет."),Cars[J],Costs[J][0],Costs[J][1]);}
+        return Cars[J];}
     case 7:{
         const TCHAR* Lines[]={TEXT("Заправить  /  1 канистра"),TEXT("Починить  /  1 металл"),TEXT("Охладить  /  1 вода"),TEXT("Цвет локомотива"),TEXT("Выбрать вагон"),TEXT("Сдвинуть вперёд"),TEXT("Отцепить хвост"),TEXT("Прицепить вагон")};
         if(N==4&&Run.Cars.IsValidIndex(From))return FString::Printf(TEXT("№ %d    %s    ‹ ›"),From+1,Cars[Run.Cars[From].Kind]);
@@ -57,11 +65,15 @@ FString FRailSession::Label(int32 N)const
     case 8:case 9:return FString::Printf(TEXT("0%d     %s"),N+1,*SlotText[N]);
     case 10:return FString::Printf(TEXT("%s %s   /   на складе %d"),N<2?TEXT("Сдать"):TEXT("Взять"),N%2?TEXT("металл"):TEXT("доски"),Run.Storage[N%2]);
     case 11:return N?TEXT("Главное меню"):TEXT("Загрузить рейс");
-    case 12:return FString::Printf(TEXT("%s    %s"),Controls[N],Remap==N?TEXT("Нажми клавишу"):*KeyCap(Keys[N]));
+    case 12:case 15:return RailKey::Bindings[RailKey::Tabs[KeyTab][N]].Name;
     case 13:return N?TEXT("Удалить рейс"):TEXT("Отмена");
     case 14:return N?TEXT("Перезаписать"):TEXT("Отмена");
     default:return TEXT("Назад");
     }
+}
+int FRailSession::Cost(int N,int Resource)const
+{
+    return Costs[Page==5?N:N+8][Resource];
 }
 void FRailSession::Choose(int Step)
 {
@@ -71,7 +83,8 @@ void FRailSession::Choose(int Step)
         if(N==1)Menu(9);
         if(N==2)Menu(4);
         if(N==3)Menu(15);
-        if(N==4)Quit=true;
+        if(N==4){Menu(17);HostIP.Reset();Code.Reset();}
+        if(N==5)Quit=true;
     }else if(Page==3){
         if(N==4&&Linked){Disconnect();return;}
         if(N==1&&Guest){Say(TEXT("Рейс сохраняет ведущий"));return;}
@@ -126,102 +139,138 @@ void FRailSession::Choose(int Step)
         int& Dest=N<2?Run.Storage[K]:Run.Stock[2+K];
         if(Src&&(N>=2||Dest<40)){--Src;++Dest;}
     }else if(Page==11)Menu(N?0:9);
-    else if(Page==12)Remap=N;
+    else if(Page==12||Page==15)Remap=RailKey::Tabs[KeyTab][N];
     else if(Page==13){if(N)DeleteSlot(Slot);Menu(9);}
-    else if(Page==15)Menu(ReturnPage);
+
 }
 void FRailSession::Input(const FRailInput& I)
 {
-    float S=FMath::Min(I.W/1200.f,I.H/720.f);
-    float X=I.X/S,Y=I.Y/S;
-    int H=Rows()>9?35:48;
-    int Top=Rows()>9?140:192;
-    Hover=X>=48&&X<506&&Y>=Top&&Y<Top+H*Rows()?int((Y-Top)/H):-1;
-    if(Hover>=0&&(CursorX!=I.X||CursorY!=I.Y))Row=Hover;
+    const FRailLayout L(I.W,I.H,Page);
+    float X=I.X/L.Scale,Y=I.Y/L.Scale,BaseY=(L.H-720)*.5f;
+    const bool Controls=Page==12||Page==15;
+    Hover=L.Hit(X,Y,Rows());
+    if(Remap<0&&Hover>=0&&(CursorX!=I.X||CursorY!=I.Y))Row=Hover;
     CursorX=I.X;CursorY=I.Y;
-    int Over=X>=36&&X<375&&Y>=96&&Y<96+7*56?int((Y-96)/56):-1;
+    int Over=X>=48&&X<434&&Y>=BaseY+149&&Y<BaseY+149+7*62?int((Y-BaseY-149)/62):-1;
     if(Panel==1){
         if(Drag>=0&&!I.Held[1]){if(Over>=0)Swap(Order[Drag],Order[Over]);Drag=-1;}
         if(I.Held[1]&&Drag<0)Angle=X;
     }
     for(int K:I.Press){
         if(!K)break;
-        if(Page==16||Page==17){NetKey(K);continue;}
-        if(K==119&&Linked){Disconnect();continue;}
-        if(K==117&&Page==2&&!Linked&&!Guest){Menu(16);Code.Reset();continue;}
-        if(K==120&&Page==0&&!Linked){Menu(17);HostIP.Reset();Code.Reset();continue;}
-        if(Remap>=0){
-            if(K!=27&&K>6&&K<112&&K!=13){
-                for(int& Key:Keys)if(Key==K)Key=Keys[Remap];
-                Keys[Remap]=K;SaveOptions(true);
+        if(Page==16||Page==17){
+            float U=X-L.W/2,V=Y-BaseY;
+            if(K==1&&FMath::Abs(U)<282){
+                if(Page==17&&V>=218&&V<284)Row=0;
+                if(V>=305&&V<371)Row=1;
+                if(V>=469&&V<526){Connect();return;}
             }
-            Remap=-1;continue;
+            NetKey(K);continue;
+        }
+        if(Remap>=0){
+            if(K==27){Remap=Conflict=-1;return;}
+            if(Conflict>=0){
+                if(K==13){Swap(Keys[Remap],Keys[Conflict]);SaveOptions(true);Conflict=Remap=-1;}
+                return;
+            }
+            // The join shortcut also runs on the title screen, where a click and
+            // vertical arrows already navigate the menu.
+            const int JoinKey=Remap==RailKey::Join?K:Keys[RailKey::Join]==K?Keys[Remap]:Keys[RailKey::Join];
+            if(!RailKey::Supported(K)||JoinKey==1||JoinKey==38||JoinKey==40){
+                Say(TEXT("Эта клавиша зарезервирована"));return;
+            }
+            for(int J=0;J<RailKey::Count;++J)if(J!=Remap&&Keys[J]==K){Conflict=J;return;}
+            Bind(Remap,K);SaveOptions(true);Remap=-1;return;
         }
         if(Page==1){if(K==13||K==32||K==27||K==1){Menu(2);if(Voice.IsValid())Voice->Stop();}continue;}
         if(Page!=2){
+            if(Controls){
+                if(K==37||K==39||K==9){KeyTab=(KeyTab+(K==37?3:1))%4;Row=0;return;}
+                if(K==1&&X>=L.X&&X<L.X+L.Width&&Y>=L.Y-49&&Y<L.Y-6){
+                    KeyTab=int((X-L.X)*4/L.Width);Row=0;return;
+                }
+                if(K==36||(K==1&&X>L.X+668&&X<L.X+884&&Y>=BaseY+638&&Y<BaseY+681)){
+                    DefaultKeys();SaveOptions(true);Say(TEXT("Возвращены исходные клавиши"));return;
+                }
+            }
+            if(Page==0&&K==Keys[RailKey::Join]&&K!=1&&K!=38&&K!=40&&!Linked){
+                Menu(17);HostIP.Reset();Code.Reset();return;
+            }
             if(K==27){
                 if(Page==4||Page==9||Page==15)Menu(ReturnPage);
                 else if(Page==8)Menu(3);
                 else if(Page==12)Menu(4);
-                else if(Page==13){int Back=ReturnPage;Menu(9);ReturnPage=Back;}
+                else if(Page==13)Menu(9);
                 else if(Page==14)Menu(8);
                 else if(Page==11)Menu(0);
                 else if(Page)Menu(2);
-            }else if(K==38||K==40)Row=(Row+Rows()+(K==38?-1:1))%Rows();
-            else if(Page==9&&K==46){Slot=Row;Menu(13);}
+                return;
+            }
+            if(K==38||K==40)Row=(Row+Rows()+(K==38?-1:1))%Rows();
+            else if(Page==9&&K==46){Slot=Row;Menu(13);return;}
             else if(K==13||(K==1&&Hover>=0)||((Page==4||Page==7)&&(K==37||K==39))){
                 if(K==1)Row=Hover;
                 if((Page==0&&Row==3)||(Page==3&&Row==3))ReturnPage=Page;
-                Choose(K==37?-1:1);
+                const bool Adjustable=(Page==4&&Row<10)||(Page==7&&(Row==3||Row==4));
+                if((K==37||K==39)&&!Adjustable)continue;
+                const float Split=Page==4?L.X+L.Width-66:L.X+L.Width*.5f;
+                Choose(K==37||(K==1&&Adjustable&&X<Split)?-1:1);
+                return;
             }
             continue;
         }
         if(Cut>0){if(K==27||K==13)Cut=0;continue;}
         if(Panel){
-            if(K==27||K==Keys[7]||K==77||K==13){Panel=0;Drag=-1;continue;}
-            if(K==1&&Over>=0){Item=Over;Drag=Over;}
-            if(K>=49&&K<=55)Item=K-49;
-            if(K==38||K==40)Item=(Item+(K==38?6:1))%7;
+            if(K==27||K==13||(K!=1&&K!=38&&K!=40&&K==Keys[Panel==1?RailKey::Bag:RailKey::Map])){
+                Panel=0;Drag=-1;return;
+            }
+            if(Panel==1){
+                if(K==1&&Over>=0){Item=Over;Drag=Over;}
+                if(K>=49&&K<=55)Item=K-49;
+                if(K==38||K==40)Item=(Item+(K==38?6:1))%7;
+            }
             continue;
         }
-        if(K==27){Menu(3);continue;}
-        if(Guest&&(K==82||K==71||K==Keys[11]||K==81)){Say(TEXT("Составом управляет ведущий"));continue;}
-        if(K==112){ReturnPage=2;Menu(15);continue;}
-        if(K==Keys[7])Panel=1;
-        else if(K==77)Panel=2;
-        else if(K==Keys[4])Interact(true);
-        else if(K==Keys[6]&&Aboard){Cab=!Cab;Yaw=0;Pitch=Cab?0:-12;}
-        else if(K==Keys[10]&&Aboard&&Speed<.2f)Run.Reverse=!Run.Reverse;
-        else if(K==Keys[5]&&!Aboard&&Jump==0)Jump=7;
-        else if(K==Keys[8]){
+        if(K==27){Menu(3);return;}
+        if(K==Keys[RailKey::Leave]&&Linked){Disconnect();return;}
+        if(K==Keys[RailKey::Host]&&!Linked&&!Guest){Menu(16);Code.Reset();return;}
+        if(Guest&&(K==Keys[RailKey::Manage]||K==Keys[RailKey::Furniture]||K==Keys[RailKey::Build]||K==Keys[RailKey::Switch])){Say(TEXT("Составом управляет ведущий"));continue;}
+        if(K==Keys[RailKey::Help]){ReturnPage=2;Menu(15);KeyTab=Aboard?1:CarAt()>=0?2:0;return;}
+        if(K==Keys[RailKey::Bag])Panel=1;
+        else if(K==Keys[RailKey::Map])Panel=2;
+        else if(K==Keys[RailKey::Use])Interact(true);
+        else if(K==Keys[RailKey::View]&&Aboard){Cab=!Cab;Yaw=0;Pitch=Cab?0:-12;}
+        else if(K==Keys[RailKey::Reverse]&&Aboard&&Speed<.2f)Run.Reverse=!Run.Reverse;
+        else if(K==Keys[RailKey::Jump]&&!Aboard&&Jump==0)Jump=7;
+        else if(K==Keys[RailKey::Torch]){
             if(Run.Charge<=0&&Run.Stock[6]){--Run.Stock[6];Run.Charge=100;}
             Lamp=Run.Charge>0&&!Lamp;
         }
-        else if(K==Keys[9]){Radio=!Radio;Roll=0;if(!Radio&&Effect.IsValid())Effect->Stop();Say(Radio?TEXT("Радио включено"):TEXT("Радио выключено"));}
-        else if(K==Keys[11]&&Speed<.1f&&GapToTrain()<6)Menu(5);
-        else if(K==1)Fire();
-        else if(K==49&&Run.Stock[0]){--Run.Stock[0];Run.Food=FMath::Min(100.f,Run.Food+44);Run.Health=FMath::Min(100.f,Run.Health+8);}
-        else if(K==50&&Run.Stock[1]){--Run.Stock[1];Run.Water=FMath::Min(100.f,Run.Water+55);}
-        else if(K==76)Run.Lights=!Run.Lights;
-        else if(K==72){Audio(TEXT("horn"),false);Spawn=0;}
-        else if(K==82&&Speed<.1f&&(GapToTrain()<7||CarAt()>=0))Menu(7);
-        else if(K==81&&Aboard){
+        else if(K==Keys[RailKey::Radio]){Radio=!Radio;Roll=0;if(!Radio&&Effect.IsValid())Effect->Stop();Say(Radio?TEXT("Радио включено"):TEXT("Радио выключено"));}
+        else if(K==Keys[RailKey::Build]&&Speed<.1f&&GapToTrain()<6)Menu(5);
+        else if(K==Keys[RailKey::Shoot])Fire();
+        else if(K==Keys[RailKey::Eat]&&Run.Stock[0]){--Run.Stock[0];Run.Food=FMath::Min(100.f,Run.Food+44);Run.Health=FMath::Min(100.f,Run.Health+8);}
+        else if(K==Keys[RailKey::Drink]&&Run.Stock[1]){--Run.Stock[1];Run.Water=FMath::Min(100.f,Run.Water+55);}
+        else if(K==Keys[RailKey::Lights])Run.Lights=!Run.Lights;
+        else if(K==Keys[RailKey::Horn]){Audio(TEXT("horn"),false);Spawn=0;}
+        else if(K==Keys[RailKey::Manage]&&Speed<.1f&&(GapToTrain()<7||CarAt()>=0))Menu(7);
+        else if(K==Keys[RailKey::Switch]&&Aboard){
             int Id=FMath::FloorToInt((Run.Train+2280-225)/2280);
             if(Id>0){if(Run.Left.Contains(Id))Run.Left.Remove(Id);else Run.Left.Add(Id);Say(Run.Left.Contains(Id)?TEXT("Стрелка влево"):TEXT("Стрелка вправо"));}
         }
         else if(CarAt()>=0){
             int J=CarAt();auto& Car=Run.Cars[J];
-            if(K==71)Menu(6);
-            if(K==79)Car.Closed=!Car.Closed;
-            if(K==80)Car.Paint=(Car.Paint+1)%4;
-            if(K==88)Player.Z=4.2f;
+            if(K==Keys[RailKey::Furniture])Menu(6);
+            if(K==Keys[RailKey::Door])Car.Closed=!Car.Closed;
+            if(K==Keys[RailKey::Paint])Car.Paint=(Car.Paint+1)%4;
+            if(K==Keys[RailKey::Roof])Player.Z=4.2f;
             if(Car.Prop>=0){
-                if(K==37||K==39)Car.Place.Y=FMath::Clamp(Car.Place.Y+(K==37?-.2f:.2f),-1.f,1.f);
-                if(K==38||K==40)Car.Place.X=FMath::Clamp(Car.Place.X+(K==38?.2f:-.2f),-2.6f,2.6f);
-                if(K==90)Car.Rotation.Yaw+=15;
-                if(K==89)Car.Rotation.Pitch+=15;
-                if(K==85)Car.Rotation.Roll+=15;
-                if(K==46){Run.Stock[2]+=Costs[8+Car.Prop][0];Run.Stock[3]+=Costs[8+Car.Prop][1];Car.Prop=-1;}
+                if(K==Keys[RailKey::MoveL]||K==Keys[RailKey::MoveR])Car.Place.Y=FMath::Clamp(Car.Place.Y+(K==Keys[RailKey::MoveL]?-.2f:.2f),-1.f,1.f);
+                if(K==Keys[RailKey::MoveF]||K==Keys[RailKey::MoveB])Car.Place.X=FMath::Clamp(Car.Place.X+(K==Keys[RailKey::MoveF]?.2f:-.2f),-2.6f,2.6f);
+                if(K==Keys[RailKey::Yaw])Car.Rotation.Yaw+=15;
+                if(K==Keys[RailKey::Pitch])Car.Rotation.Pitch+=15;
+                if(K==Keys[RailKey::Roll])Car.Rotation.Roll+=15;
+                if(K==Keys[RailKey::Dismantle]){Run.Stock[2]+=Costs[8+Car.Prop][0];Run.Stock[3]+=Costs[8+Car.Prop][1];Car.Prop=-1;}
             }
         }
     }
@@ -264,4 +313,82 @@ void FRailSession::Preview(int Frame)
     if(Frame==388){Run.Train=1100;Run.Weather=6;Run.Clock=45;Yaw=-64;Pitch=-9;}
     if(Frame==420){Run.Train=670;Run.Clock=48;Run.Weather=0;Yaw=-29;Pitch=-12;}
     if(Frame==452){Run.Train=2285;Player={2300,-85,Ground(2300,-85)};Aboard=false;Yaw=87;Pitch=-10;Options[0]=400;}
+    if(Frame==485){
+        Run.Clock=32;Run.Weather=2;Options[0]=200;Enemies.Reset();
+        for(const auto& S:Sites)if(S.Kind==0){
+            FVector Door=S.At-FVector(0,S.At.Y<0?-1:1,0)*3.35f;
+            if(!Clear(Door))UE_LOG(LogTemp,Error,TEXT("Blocked house door %d"),S.Id);
+        }
+        Run.Train=55;Player={49,5,0};Yaw=64;Pitch=5;
+    }
+    if(Frame==509){Run.Train=144;Player={146,5,0};Yaw=94;Pitch=14;}
+    if(Frame==533){Run.Train=1440;Player={1442,4,0};Yaw=96;Pitch=9;}
+    if(Frame==557){
+        bool Walkable=true;
+        for(int Step=0;Step<=104;Step++){
+            float Y=15+.25f*Step;
+            Walkable&=Clear({1440,Y,Ground(1440,Y)});
+        }
+        Walkable&=!Clear({1444,20,0})&&!Clear({1448,38,-4})&&Ground(1440,40)==-4;
+        UE_LOG(LogTemp,Display,TEXT("NATIVE_BUNKER path=%d"),int(Walkable));
+        if(!Walkable)UE_LOG(LogTemp,Error,TEXT("Bunker access failed"));
+        Player={1440,40,-4};
+        Interact(true);
+        if(!Run.Loot.Remove(-12))UE_LOG(LogTemp,Error,TEXT("Bunker supplies unreachable"));
+        Player={1440,29,-4};Yaw=90;Pitch=-1;
+    }
+    if(Frame==581){Run.Train=1040;Player={1044,6,0};Yaw=98;Pitch=9;}
+    if(Frame==605){Run.Train=1960;Player={1957,5,0};Yaw=84;Pitch=18;}
+    if(Frame==629){Run.Train=1696;Player={1697,10,0};Yaw=91;Pitch=3;}
+    if(Frame==653){Run.Train=2424;Player={2424,6,0};Yaw=90;Pitch=8;}
+    if(Frame==677){Run.Train=3320;Player={3322,7,0};Yaw=95;Pitch=11;}
+    if(Frame==701){Run.Train=144;Player={143,23,0};Yaw=57;Pitch=14;}
+    if(Frame==730){TestKeys();Menu(4);}
+    if(Frame==754){Menu(12);}
+    if(Frame==778){KeyTab=2;Row=4;}
+    if(Frame==802){Menu(17);}
+    if(Frame==826){Menu(2);Panel=2;}
+    if(Frame==850){Menu(5);Row=4;}
+    if(Frame==874){Menu(9);}
+    if(Frame==898){Menu(16);}
+    if(Frame==922){Menu(6);Row=1;}
+}
+void FRailSession::TestKeys()
+{
+    namespace Key=RailKey;
+    bool OK=true;
+    auto Tap=[&](int Code){
+        FRailInput I{};I.W=1200;I.H=720;I.X=I.Y=-1;I.Press[0]=Code;Input(I);
+    };
+    TSet<int> Seen;
+    Menu(12);
+    for(KeyTab=0;KeyTab<4;KeyTab++){
+        for(int J=0;J<Rows();J++){
+            Row=J;
+            int Id=Key::Tabs[KeyTab][J];
+            Seen.Add(Id);
+            Tap(13);Tap(74);
+            OK&=Keys[Id]==74&&Remap==-1;
+            Tap(36);
+        }
+    }
+    OK&=Seen.Num()==Key::Count;
+    KeyTab=0;Row=0;
+    Tap(13);Tap(77);OK&=Conflict==Key::Map;
+    Tap(27);OK&=Keys[Key::Forward]==87;
+    Tap(13);Tap(77);Tap(13);
+    OK&=Keys[Key::Forward]==77&&Keys[Key::Map]==87;
+    TArray<uint8> Config;
+    Config.Append((uint8*)Options,sizeof(Options));
+    Config.Append((uint8*)Keys,sizeof(Keys));DefaultKeys();ReadOptions(Config);
+    OK&=Keys[Key::Forward]==77&&Keys[Key::Map]==87;
+    Config.SetNum(sizeof(Options)+12*sizeof(int32));DefaultKeys();ReadOptions(Config);
+    OK&=Keys[Key::Forward]==77&&Keys[Key::Map]==87;
+    Menu(2);Tap(87);OK&=Panel==2;Tap(27);OK&=Panel==0;
+    DefaultKeys();Tap(112);OK&=Page==15;Tap(27);OK&=Page==2;
+    Tap(117);OK&=Page==16&&Rows()==0;Tap(27);
+    Menu(0);Tap(120);OK&=Page==17&&Rows()==0;Tap(27);
+    MessageTime=0;
+    UE_LOG(LogTemp,Display,TEXT("NATIVE_INPUT keys=%d ok=%d"),Seen.Num(),int(OK));
+    if(!OK)UE_LOG(LogTemp,Error,TEXT("Control test failed"));
 }
