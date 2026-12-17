@@ -1,2 +1,5 @@
 *.rgba binary
 *.pcm binary
+*.uasset binary
+*.mesh binary
+*.png binary
