@@ -83,6 +83,7 @@ private:
     UPROPERTY() TArray<class UPointLightComponent*> Lamps;
     UPROPERTY() TArray<class USceneCaptureComponent2D*> Rear;
     UPROPERTY() TArray<class UMaterialInstanceDynamic*> Materials;
+    UPROPERTY() class USceneCaptureComponent2D* WetCamera;
     int32 Frames=0;
     bool CheckRun=false;
     void Present(const FRailFrame& F,ARailHUD* Hud);

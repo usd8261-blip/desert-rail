@@ -141,7 +141,9 @@ void ARailEngine::InitializeLocal()
     Terrain->SetupAttachment(RootComponent);
     Terrain->SetMobility(EComponentMobility::Movable);
     Terrain->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    Terrain->SetMaterial(0,Materials[0]);
+    // Only the ground samples this target. Exclude it from its own reflected view.
+    Materials.Add(UMaterialInstanceDynamic::Create(Materials[0]->Parent,this));
+    Terrain->SetMaterial(0,Materials.Last());
     Terrain->SetCastShadow(true);
     Terrain->RegisterComponent();
     Sky=Add<UStaticMeshComponent>(this);
@@ -173,7 +175,15 @@ void ARailEngine::InitializeLocal()
         Camera->MaxViewDistanceOverride=16500;
         Rear.Add(Camera);
     }
-    for(int I=0;I<8;I++)
+    WetCamera=Add<USceneCaptureComponent2D>(this);
+    WetCamera->bCaptureEveryFrame=false;
+    WetCamera->bCaptureOnMovement=false;
+    WetCamera->CaptureSource=SCS_SceneColorHDR;
+    WetCamera->MaxViewDistanceOverride=14500;
+    WetCamera->HideComponent(Terrain);
+    WetCamera->ShowFlags.SetDynamicShadows(false);
+    WetCamera->ShowFlags.SetVolumetricFog(false);
+    for(int I=0;I<12;I++)
     {
         auto* Light=Add<UPointLightComponent>(this);
         Light->SetCastShadows(false);
@@ -234,13 +244,36 @@ void ARailEngine::Present(const FRailFrame& F,ARailHUD* Hud)
     Param(TEXT("LocalFX"),Flash,Mist,F.Has(16)||Tunnel||Studio);
     Param(TEXT("Grade"),F.Has(9),F.Has(10),F.Story.Y);
     Param(TEXT("Grading"),F.Grading.X,F.Grading.Y,F.Grading.Z);
+    if(!Studio&&F.Has(4)&&F.World.Z>.01f&&Eye.Z>0&&Eye.Z<3200&&!Tunnel){
+        if(!WetCamera->TextureTarget){
+            auto* Tex=NewObject<UTextureRenderTarget2D>(this);
+            Tex->InitCustomFormat(512,288,PF_FloatRGBA,true);
+            WetCamera->TextureTarget=Tex;
+            Materials.Last()->SetTextureParameterValue(TEXT("WetView"),Tex);
+        }
+        // Mirror the eye around track height. Project explicitly to support arbitrary aspect ratios.
+        V Ref(Eye.X,Eye.Y,-Eye.Z);
+        FRotator Rot(-Look.Pitch,Look.Yaw,0);
+        const float Tan=FMath::Tan(FMath::DegreesToRadians(F.Eye.W*.5f));
+        const auto& Input=CastChecked<ARailController>(Controller)->State;
+        const float Aspect=float(Input.W)/FMath::Max(1,int(Input.H));
+        const float Span=Tan*1.065f*FMath::Max(1.f,(16.f/9)/Aspect);
+        WetCamera->FOVAngle=FMath::RadiansToDegrees(2*FMath::Atan(Span));
+        WetCamera->SetRelativeLocationAndRotation(Ref,Rot);
+        auto Axis=[&](FName Name,V A){Materials.Last()->SetVectorParameterValue(Name,FLinearColor(A.X,A.Y,A.Z));};
+        Axis(TEXT("ReflectEye"),Ref*.01f+V(0,0,120));
+        Axis(TEXT("ReflectFront"),Rot.Vector());
+        Axis(TEXT("ReflectRight"),Rot.RotateVector(V::RightVector)/Span);
+        Axis(TEXT("ReflectUp"),Rot.RotateVector(V::UpVector)*(16.f/9/Span));
+        WetCamera->CaptureSceneDeferred();
+    }
     auto& Post=View->PostProcessSettings;
     Post.bOverride_ScreenSpaceReflectionIntensity=true;
     Post.ScreenSpaceReflectionIntensity=F.Has(4)?100.f:0.f;
     float Yaw=FMath::RadiansToDegrees(F.Train.Z);
     const V Train(F.Train.Y*100,F.Train.X*100,0);
     const FRotator R(0,Yaw,0);
-    Beams[0]->SetRelativeLocationAndRotation(Train+R.RotateVector(V(421,0,268)),FRotator(-5,Yaw,0));
+    Beams[0]->SetRelativeLocationAndRotation(Train+R.RotateVector(V(558,0,425)),FRotator(-5,Yaw,0));
     Beams[0]->SetIntensity(Studio?0:F.Light.Z>0?400000:Tunnel?22000:60000*Night);
     Beams[1]->SetRelativeLocationAndRotation(Eye+Look.Vector()*12,Look);
     Beams[1]->SetIntensity(F.Has(12)?85000:0);
@@ -249,7 +282,7 @@ void ARailEngine::Present(const FRailFrame& F,ARailHUD* Hud)
         Lamps[I]->SetAttenuationRadius(Radius);
         Lamps[I]->SetIntensity(Studio?0:Power);
     };
-    Lamp(0,Train+R.RotateVector(V(-240,0,338)),480,F.Has(11)?680:0);
+    Lamp(0,Train+R.RotateVector(V(-400,0,407)),480,F.Has(11)?680:0);
     Lamp(1,Eye,810,(F.Has(14)?0:160*Night)+F.Light.W*1800);
     Lamp(2,V(F.Light.Y*100,F.Light.X*100,340),3500,18000*F.Light.Z);
     Lamp(3,V(F.Station.Y*100,F.Station.X*100,335),1300,F.Station.Z*2300);
@@ -260,6 +293,10 @@ void ARailEngine::Present(const FRailFrame& F,ARailHUD* Hud)
         Lamp(I+4,V(House.Y*100,House.X*100,231),540,House.Z*(Lit?540:48));
     }
     Lamp(7,Eye+V(0,0,150),1200,F.Has(18)&&Eye.Z<0?1200:0);
+    for(int I=0;I<4;++I){
+        const auto& Bulb=F.Bulbs[I];
+        Lamp(8+I,V(Bulb.X,Bulb.Y,Bulb.Z),365,F.Has(11)?Bulb.W:0.f);
+    }
     Dust->SetVolumetricFog(F.Has(5)&&!Studio);
     Hud->ShowMirrors=F.Has(3);
     if(Hud->ShowMirrors)
@@ -274,7 +311,7 @@ void ARailEngine::Present(const FRailFrame& F,ARailHUD* Hud)
                 Hud->Mirrors.Add(Tex);
             }
             float Sign=I?1.f:-1.f;
-            Rear[I]->SetRelativeLocationAndRotation(Train+R.RotateVector(V(-200,255*Sign,355)),FRotator(-9,Yaw+180+Sign*6.8f,0));
+            Rear[I]->SetRelativeLocationAndRotation(Train+R.RotateVector(V(-280,285*Sign,398)),FRotator(-9,Yaw+180+Sign*6.8f,0));
             if(Frames%2==I) Rear[I]->CaptureSceneDeferred();
         }
     }
@@ -308,7 +345,7 @@ void ARailEngine::Tick(float Dt)
     auto* PC=Cast<ARailController>(Controller);
     if(!PC || !PC->IsLocalController())return;
     if(!Core)InitializeLocal();
-    if(!Core || Materials.Num()!=6) return;
+    if(!Core || Materials.Num()!=7) return;
     auto* Hud=Cast<ARailHUD>(PC->GetHUD());
     if(!Hud) return;
     auto& I=PC->State;
@@ -334,12 +371,12 @@ void ARailEngine::Tick(float Dt)
     Present(F,Hud);
     if(CheckRun)
     {
-        if(Frames==27||Frames==52||Frames==86||Frames==130||Frames==151||Frames==180||Frames==220||Frames==249||Frames==281||Frames==313||Frames==344||Frames==376||Frames==408||Frames==440||Frames==472||(Frames>=501&&Frames<=942&&(Frames-501)%24==0))
+        if(Frames==27||Frames==52||Frames==86||Frames==130||Frames==151||Frames==180||Frames==220||Frames==249||Frames==281||Frames==313||Frames==344||Frames==376||Frames==408||Frames==440||Frames==472||(Frames>=501&&Frames<=1320&&(Frames-501)%24==0))
         {
             UE_LOG(LogTemp,Display,TEXT("RAIL_TEST %d page=%d panel=%d train=%d speed=%.1f vertices=%u dt=%.3f"),Frames,F.Page,F.Panel,F.Has(14),F.Look.Z,F.End[3],Dt);
             FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("Port%d.png"),Frames),false,false);
         }
-        int Limit=FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))?1600:948;
+        int Limit=FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))?1600:1330;
         if(Frames==Limit) UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);
     }
 }

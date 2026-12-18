@@ -9,11 +9,53 @@ float Gap(FVector A,FVector B){return FVector::Dist2D(A,B);}
 }
 void FRailSession::Say(FString Text,float Seconds){Message=MoveTemp(Text);MessageTime=Seconds;}
 bool FRailSession::Has(int32 Kind)const{return Run.Cars.ContainsByPredicate([Kind](const FRailCar& C){return C.Kind==Kind;});}
+FVector FRailSession::LocalTrain(FVector Point,float D)const
+{
+    return FRotator(0,Heading(D),0).UnrotateVector(Point-FVector(D,Rail(D),0));
+}
+FVector FRailSession::OnTrain(float D,float X,float Side,float Z)const
+{
+    return FVector(D,Rail(D),0)+FRotator(0,Heading(D),0).RotateVector({X,Side,Z});
+}
 int32 FRailSession::CarAt()const
 {
-    if(Aboard||FMath::Abs(Player.Y-Rail(Player.X))>2.3f)return -1;
-    int Index=FMath::RoundToInt((Centre(0)-Player.X)/8.15f);
-    return Run.Cars.IsValidIndex(Index)&&FMath::Abs(Centre(Index)-Player.X)<3.6f?Index:-1;
+    if(Aboard||Player.Z<Deck-.15f)return -1;
+    int Index=FMath::RoundToInt((Centre(0)-Player.X)/PitchCar);
+    if(!Run.Cars.IsValidIndex(Index))return -1;
+    FVector P=LocalTrain(Player,Centre(Index));
+    return FMath::Abs(P.X)<=4.8f&&FMath::Abs(P.Y)<=2.23f?Index:-1;
+}
+float FRailSession::TrainFloor(FVector Point)const
+{
+    auto Stair=[](float Side){
+        return FMath::Min(Deck,.326f+.255f*FMath::FloorToFloat((3.695f-Side)/.31f));
+    };
+    float GroundZ=Ground(Point.X,Point.Y);
+    if(FMath::Abs(Point.X-Run.Train)<10){
+        FVector P=LocalTrain(Point,Run.Train);
+        float Y=FMath::Abs(P.Y);
+        if(P.X>=-5.9f&&P.X<-2.15f&&Y<=2.23f)return Deck;
+        if(FMath::Abs(P.X-CabDoor)<.82f&&Y<3.69f)return Stair(Y);
+        if(!Run.Cars.Num()&&P.X<-5.9f&&P.X>-7.39f&&Y<.92f)
+            return 1.282f-.25f*FMath::FloorToFloat((-P.X-5.9f)/.3f);
+    }
+    int I=FMath::RoundToInt((Centre(0)-Point.X)/PitchCar);
+    if(Run.Cars.IsValidIndex(I)){
+        FVector P=LocalTrain(Point,Centre(I));
+        float Y=FMath::Abs(P.Y);
+        if(FMath::Abs(P.X)<=4.8f&&Y<=2.23f){
+            if(Point.Z>=4.4f&&Run.Cars[I].Covered())return 4.99f-.068f*Y*Y;
+            return Deck;
+        }
+        if(FMath::Abs(P.X)<.82f&&Y<3.69f)return Stair(Y);
+    }
+    // Same attachment points as the rendered gangways, including bends.
+    for(int J=FMath::Max(0,I);J<=I+1&&Run.Cars.IsValidIndex(J);J++){
+        FVector A=OnTrain(Centre(J),4.72f,0,0);
+        FVector B=OnTrain(J?Centre(J-1):Run.Train,J?-4.72f:-5.82f,0,0);
+        if(FMath::PointDistToSegment(FVector(Point.X,Point.Y,0),A,B)<.9f)return Deck;
+    }
+    return GroundZ;
 }
 bool FRailSite::Contains(FVector Point,bool Shelter)const
 {
@@ -31,22 +73,34 @@ bool FRailSite::Contains(FVector Point,bool Shelter)const
 bool FRailSession::Inside()const
 {
     if(Aboard)return true;
+    FVector CabPos=LocalTrain(Player,Run.Train);
+    if(CabPos.X>-5.8f&&CabPos.X<-2.9f&&FMath::Abs(CabPos.Y)<2.1f)return true;
     int C=CarAt();
-    if(C>=0&&Player.Z<3&&Run.Cars[C].Kind>=4)return true;
+    if(C>=0&&Player.Z<4.4f&&Run.Cars[C].Covered())return true;
     for(auto& S:Sites)if(S.Contains(Player,true))return true;
     FVector P=Player-FVector(Village,Rail(Village)+24,0);
     return P.Y>6&&P.Y<16&&P.X>-4&&P.X<8;
 }
 bool FRailSession::Clear(FVector At)const
 {
-    float X=At.X-Run.Train,Y=FMath::Abs(At.Y-Rail(At.X));
-    if(X>-1.2f&&X<4.2f&&Y<1.6f&&At.Z<4)return false;
+    if(FMath::Abs(At.X-Run.Train)<9){
+        FVector P=LocalTrain(At,Run.Train);
+        float Y=FMath::Abs(P.Y);
+        if(P.X>-2.96f&&P.X<6.57f&&Y<2.31f)return false;
+        if(P.X>=-6&&P.X<=-2.96f&&Y>1.86f&&Y<2.42f&&FMath::Abs(P.X-CabDoor)>.71f)return false;
+        if(FMath::Abs(P.X+5.77f)<.25f&&Y>.73f&&Y<2.25f)return false;
+    }
     if(Cycle(At.X)>793&&Cycle(At.X)<949&&FMath::Abs(At.Y)>4.35f&&FMath::Abs(At.Y)<12)return false;
     if(FMath::Abs(Cycle(At.X)-1196)<48&&FMath::Abs(At.Y)>4.85f)return false;
-    if(Y<2.1f&&Y>1.47f&&At.Z<3.8f){
-        for(int I=0;I<Run.Cars.Num();I++){
-            float L=FMath::Abs(At.X-Centre(I));
-            if(L<3.43f&&Run.Cars[I].Kind>=4&&(L>.77f||Run.Cars[I].Closed||At.Y<Rail(At.X)))return false;
+    int I=FMath::RoundToInt((Centre(0)-At.X)/PitchCar);
+    if(Run.Cars.IsValidIndex(I)){
+        FVector P=LocalTrain(At,Centre(I));
+        const auto& C=Run.Cars[I];
+        float X=FMath::Abs(P.X),Y=FMath::Abs(P.Y);
+        if(X<4.88f&&P.Z<4.4f){
+            if(Y>1.86f&&Y<2.46f&&(X>.72f||(C.HasDoors()&&C.Closed)))return false;
+            if(C.Covered()&&X>4.31f&&Y>.72f&&Y<2.35f)return false;
+            if(C.Kind!=0&&X>1.06f&&X<4.32f&&Y>.74f&&Y<=1.87f)return false;
         }
     }
     for(auto& S:Sites)if(S.Contains(At,false))return false;
@@ -66,7 +120,8 @@ void FRailSession::Interact(bool Do)
         Hint=TEXT("Выйти из кабины");
         if(Do){
             Aboard=false;Cab=false;if(!Guest)Speed=0;Pitch=-6;
-            Player={Run.Train-2.4f,Rail(Run.Train-2.4f)+3.1f,0};Yaw=-90;
+            Player=OnTrain(Run.Train,CabDoor,ExitSide*3.99f,0);
+            Yaw=Heading(Run.Train)-90*ExitSide;
         }
         return;
     }
@@ -109,18 +164,34 @@ void FRailSession::Interact(bool Do)
         return;
     }
     float Side=Player.Y-Rail(Player.X);
-    if(Guest&&GapToTrain()<5){Hint=TEXT("Сесть в поезд");if(Do)Aboard=true;return;}
-    if(FMath::Abs(Player.X-Run.Train+2.55f)<2.5f&&FMath::Abs(Side)<3.7f){
-        if(Side<-.3f){Hint=TEXT("Верстак  /  собрать вагон");if(Do)Menu(5);}
-        else if(Player.Z<1){Hint=TEXT("Подняться в кабину");if(Do){Player.Y=Rail(Player.X)+1;Player.Z=1.11f;}}
-        else {Hint=TEXT("Занять место машиниста");if(Do){Aboard=true;Cab=true;Pitch=0;Yaw=0;}}
+    FVector Driver=LocalTrain(Player,Run.Train);
+    if(FMath::Abs(Driver.X-CabDoor)<1.55f&&FMath::Abs(Driver.Y)<4.58f){
+        if(FMath::Abs(Driver.Y)>1.88f||Player.Z<Deck-.09f){
+            Hint=TEXT("Подняться в кабину");
+            if(Do){
+                ExitSide=Driver.Y<0?-1.f:1.f;
+                Player=OnTrain(Run.Train,CabDoor,ExitSide*1.14f,Deck);
+                Jump=0;Yaw=Heading(Run.Train);Pitch=0;
+            }
+        }else{
+            Hint=TEXT("Занять место машиниста");
+            if(Do){ExitSide=Driver.Y<0?-1.f:1.f;Aboard=true;Cab=true;Pitch=0;Yaw=0;}
+        }
         return;
     }
-    for(int J=0;J<Run.Cars.Num();J++)if(FMath::Abs(Player.X-Centre(J))<3.6f&&FMath::Abs(Side)<4){
+    for(int J=0;J<Run.Cars.Num();J++){
+        if(FMath::Abs(Player.X-Centre(J))>7)continue;
+        FVector PLocal=LocalTrain(Player,Centre(J));
+        if(FMath::Abs(PLocal.X)>4.78f||FMath::Abs(PLocal.Y)>4.58f)continue;
         auto& C=Run.Cars[J];
-        if(FMath::Abs(Side)>2||Player.Z<1){
-            Hint=C.Closed?TEXT("Открыть дверь"):TEXT("Подняться в вагон");
-            if(Do){if(C.Closed)C.Closed=false;else Player={Centre(J),Rail(Centre(J)),1.11f};}
+        if(FMath::Abs(PLocal.Y)>1.86f||Player.Z<Deck-.09f){
+            if(FMath::Abs(PLocal.X)>1.45f){Hint=TEXT("Подойдите к ступеням в центре вагона");return;}
+            if(C.HasDoors()&&C.Closed){
+                Hint=TEXT("Открыть дверь");if(Do)C.Closed=false;
+            }else{
+                Hint=TEXT("Подняться в вагон");
+                if(Do){Player=OnTrain(Centre(J),0,PLocal.Y<0?-1.14f:1.14f,Deck);Jump=0;}
+            }
         }else if(C.Kind==4){
             Hint=TEXT("Отдохнуть до утра");
             if(Do){Run.Clock=0;Run.Day++;Run.Health=100;Enemies.Reset();Say(TEXT("Рассвет. Здоровье восстановлено."));}
@@ -158,13 +229,20 @@ void FRailSession::Fire()
 {
     if(Aboard||Flash>0||Run.Stock[5]<=0)return;
     --Run.Stock[5];Flash=.12f;Audio(TEXT("shot"),false);
-    float Best=65;int Index=-1;
+    const FVector Dir=Camera.Vector();
+    const FTrace Wall=TraceSurface(Eye,Dir,65);
+    float Best=Wall.Distance;int Index=-1;
     for(int J=0;J<Enemies.Num();J++){
         FVector Delta=Enemies[J].At+FVector(0,0,1.3f)-Eye;
         float D=Delta|Camera.Vector();
         if(D>0&&D<Best&&(Delta-Camera.Vector()*D).Size()<.85f){Best=D;Index=J;}
     }
-    if(Index>=0){if(Guest)Owner->RequestAction(1,Index);else Enemies.RemoveAtSwap(Index);}
+    if(Index>=0){
+        if(Wall.Distance<Best+3.5f)Stain(Wall,true);
+        const FVector Foot=Enemies[Index].At;
+        Stain(TraceSurface(Foot+FVector(0,0,.92f),-FVector::UpVector,2.4f),true);
+        if(Guest)Owner->RequestAction(1,Index);else Enemies.RemoveAtSwap(Index);
+    }else Stain(Wall,false);
 }
 void FRailSession::Encounter(float Dt)
 {
@@ -182,8 +260,11 @@ void FRailSession::Encounter(float Dt)
         if(D>88){Enemies.RemoveAtSwap(I);continue;}
         float Rel=Z.At.X-Run.Train;
         float Side=Z.At.Y-Rail(Z.At.X);
-        bool Near=Rel<4.5f&&Rel>(Run.Cars.Num()?Centre(Run.Cars.Num()-1)-Run.Train-3.6f:-4.6f)&&FMath::Abs(Side)<2.39f;
-        if(Near&&Speed>6){Enemies.RemoveAtSwap(I);continue;}
+        bool Near=Rel<6.65f&&Rel>(Run.Cars.Num()?Centre(Run.Cars.Num()-1)-Run.Train-4.8f:-6.f)&&FMath::Abs(Side)<2.72f;
+        if(Near&&Speed>6){
+            Stain(TraceSurface(Z.At+FVector(0,0,.8f),-FVector::UpVector,2),true);
+            Enemies.RemoveAtSwap(I);continue;
+        }
         Z.Cool-=Dt;
         FVector Next=Z.At+(Player-Z.At).GetSafeNormal2D()*Dt*(Horde?2.3f:1.75f);
         if(D>1.05f&&Clear(Next)&&(!Near||FMath::Abs(Next.Y-Rail(Next.X))>=FMath::Abs(Side)))Z.At=Next;
@@ -216,14 +297,14 @@ void FRailSession::Simulate(const FRailInput& I,float Dt)
     Yaw=FRotator::NormalizeAxis(Yaw+I.DX*.018f*Options[7]);
     Pitch=FMath::Clamp(Pitch-I.DY*.018f*Options[7],-78.f,78.f);
     auto Down=[&](int Key){return int(I.Held[Keys[Key]]);};
-    if(Aboard&&Guest){Player={Run.Train,Rail(Run.Train),1.11f};}
+    if(Aboard&&Guest){Player={Run.Train,Rail(Run.Train),Deck};}
     else if(Aboard){
         float Top=Run.Reverse?10.f:Run.Condition<20?9.f:30.f+Run.Upgrade*3;
         float Throttle=Down(0)&&Run.Fuel>0?13.f:-1.6f;
         Speed=FMath::Clamp(Speed+Dt*(Down(1)?-20.f:Throttle),0.f,Top);
         float Travel=Speed*Dt;
         float Target=FMath::Max(0.f,Run.Train+(Run.Reverse?-Travel:Travel));
-        for(auto& C:Run.Park)if(Target-11.6f-Run.Cars.Num()*8.15f<C.Parked){Target=C.Parked+11.6f+Run.Cars.Num()*8.15f;Speed=0;}
+        for(auto& C:Run.Park)if(Target-FirstCar-Run.Cars.Num()*PitchCar<C.Parked){Target=C.Parked+FirstCar+Run.Cars.Num()*PitchCar;Speed=0;}
         int K=int(Target/2280);
         if(K%4==2&&Cycle(Target)>882&&Cycle(Run.Train)<=882&&!Run.Fixed.Contains(K)){
             Speed=0;Target=Run.Train;Say(TEXT("Завал. Выйди из кабины и расчисти путь."));
@@ -231,7 +312,7 @@ void FRailSession::Simulate(const FRailInput& I,float Dt)
         Run.Train=Target;
         Run.Condition=FMath::Max(0.f,Run.Condition-Travel*.004f);
         Run.Fuel=FMath::Max(0.f,Run.Fuel-Travel*(Run.Condition<35?.032f:.014f));
-        Player={Target,Rail(Target),1.11f};
+        Player={Target,Rail(Target),Deck};
         if(Run.Stage==0&&Target>=100){
             Run.Stage=1;Audio(TEXT("lida-radio"));Say(TEXT("Коль, у Северной тормозни. Я тебе на площади оставила…"),5);
         }
@@ -247,10 +328,7 @@ void FRailSession::Simulate(const FRailInput& I,float Dt)
         FVector Step=Dir*Dt*(Riding?12.f:I.Held[Keys[RailKey::Sprint]]?7.f:4.5f);
         FVector X=Player+FVector(Step.X,0,0);if(Clear(X))Player=X;
         FVector Y=Player+FVector(0,Step.Y,0);if(Clear(Y))Player=Y;
-        float Tail=Run.Cars.Num()?Centre(Run.Cars.Num()-1)-3.5f:Run.Train-4.6f;
-        bool On=Player.X>Tail&&Player.X<Run.Train-1.1f&&FMath::Abs(Player.Y-Rail(Player.X))<1.94f;
-        float Floor=On?1.11f:Ground(Player.X,Player.Y);
-        if(On&&Player.Z>=4&&CarAt()>=0&&Run.Cars[CarAt()].Kind>=4)Floor=4.14f;
+        float Floor=TrainFloor(Player);
         Jump-=Dt*19;
         Player.Z+=Dt*Jump;
         if(Player.Z<=Floor){Player.Z=Floor;Jump=0;}

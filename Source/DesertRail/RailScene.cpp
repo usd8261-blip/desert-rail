@@ -47,7 +47,17 @@ void FRailSession::Model(const FString& Id,FVector At,FRotator R,FVector Scale,i
         FVector P=At+Q.RotateVector(V.Pos*Scale);
         FVector N=Q.RotateVector(FVector(V.NX,V.NY,V.NZ)/127);
         if(((Eye-FVector(Origin,0,0)-P)|N)<0)N=-N;
+        // Encode two model-space coordinates alongside the integer surface ID.
+        // On a moving car neither grain nor fabric should slide over the mesh.
+        if(Tag==-3)Tag=-14;
         L.Vertex(P,N,C,Tag);
+        if(FMath::Abs(Tag)>=10 && FMath::Abs(Tag)<=14){
+            const auto& W=V.Pos;
+            const float X=FMath::Abs(V.NX),Y=FMath::Abs(V.NY),Z=FMath::Abs(V.NZ);
+            const bool Top=Z>=X&&Z>=Y;
+            const float U=Top||Y>=X?W.X:W.Y;
+            L.T.Last()=FVector2D(Tag+U/256.f,Top?W.Y:W.Z);
+        }
     }
 }
 void FRailSession::Face(FVector A,FVector B,FVector C,FVector D,FColor Color,int Tag)
@@ -70,38 +80,38 @@ void FRailSession::Track(float D,bool Other)
     Model(FMath::Abs(D-Eye.X)<68?TEXT("rail"):TEXT("far"),{D,(A+B)*.5f,Other?.01f:0.f},
         FRotator(0,FMath::RadiansToDegrees(FMath::Atan2(B-A,4)),0),{FMath::Sqrt(1+(B-A)*(B-A)/16),1,1});
 }
-void FRailSession::TrainModel(float D,const FRailCar* Car)
+void FRailSession::TrainModel(float D,FRailCar* Car)
 {
     FVector A(D,Rail(D),0);
     FRotator R(0,Heading(D),Car?Speed*.025f*Wave(Time*4+D):0);
+    const int First=Layers[0].P.Num();
     if(!Car)
     {
         Model(TEXT("engine"),A,R,FVector::OneVector,Run.Paint);
-        int Phase=int(FMath::Fmod(D/(.45f*2*PI),1.f)*24)%24;
+        int Phase=int(FMath::Fmod(D/(.92f*2*PI),1.f)*24)%24;
         Model(FString::Printf(TEXT("gear%d"),Phase),A,R);
         if(!Run.Cars.Num())Model(TEXT("steps"),A,R);
         float Power=Speed/24;
-        if(Speed>.1f||Run.Fuel>0)for(int I=0;I<13;I++){
-            float T=FMath::Fmod(Time*(.39f+.45f*Power)+I/13.f,1.f);
-            float Radius=(.12f+Power*.18f+T*.61f)*FMath::Sqrt(1-T);
-            Model(TEXT("smoke"),A+R.RotateVector({2.94f-T*T*(2+Power*8),.41f*T*Wave(T*9),4.02f+T*(2.5f+Power*2)}),R,{Radius,Radius*1.28f,Radius});
-        }
+        Bodies.Add({First,Layers[0].P.Num(),0,A,R.Quaternion()});
         for(int Sign:{-1,1})for(int I=0;I<5;I++){
             float T=FMath::Fmod(Time*1.8f+I*.2f,1.f);
             float Radius=.16f*Power*(1-T);
-            if(Radius>.008f)Model(TEXT("steam"),A+R.RotateVector({2.7f-T*Power*3,Sign*(1.4f+T*.71f)*1.28f,.47f+T*.69f}),R,{Radius,Radius*1.28f,Radius});
+            if(Radius>.008f)Model(TEXT("steam"),A+R.RotateVector({4.08f-T*Power*3,Sign*(1.97f+T*.87f),.67f+T*.69f}),R,{Radius,Radius*1.28f,Radius});
         }
         return;
     }
-    bool Closed=Car->Closed&&(Car->Kind==4||Car->Kind==5);
+    bool Closed=Car->Closed&&Car->HasDoors();
     Model(FString::Printf(TEXT("%s%d"),Closed?TEXT("closed"):TEXT("car"),Car->Kind),A,R,FVector::OneVector,Car->Paint);
-    if(Car->Prop>=0)Model(FString::Printf(TEXT("prop%d"),Car->Prop),A+R.RotateVector(Car->Place+FVector(0,0,1.11f)),R+Car->Rotation);
-    if(Car->Kind==6&&Car->Crop>=0)Model(FString::Printf(TEXT("garden%d"),FMath::Clamp(int(Car->Crop/12),0,5)),A,R);
+    if(!Car->VisualId)Car->VisualId=NextBody++;
+    Bodies.Add({First,Layers[0].P.Num(),Car->VisualId,A,R.Quaternion()});
+    if(Car->Covered())Pendants(A,R,Car->Parked<0);
+    if(Car->Prop>=0)Model(FString::Printf(TEXT("prop%d"),Car->Prop),A+R.RotateVector(Car->Place+FVector(0,0,Deck)),R+Car->Rotation);
+    if(Car->Kind==6&&Car->Crop>=0)Model(FString::Printf(TEXT("garden%d"),FMath::Clamp(int(Car->Crop/12),0,5)),A+FVector(0,0,Deck-1.11f),R);
 }
 void FRailSession::Landscape()
 {
     Sites.Reset();
-    const float Marks[]={144,1040,1440,1696,1960,2424,3320};
+    const float Landmarks[]={144,1040,1440,1696,1960,2424,3320};
     float D=Aboard?Run.Train:Player.X;
     int Range=Options[0]+54;
     for(int K=FMath::Max(0,FMath::FloorToInt((D-Range)/105));K*105<D+Range;K++)
@@ -111,7 +121,7 @@ void FRailSession::Landscape()
         if((Z>760 && Z<995)||(Z>1138 && Z<1254)||FMath::Abs(X-Village)<50)continue;
         FRandomStream Gen(K*313+Run.Seed);
         float Y=Rail(X)+(K%2?-1:1)*Gen.FRandRange(13,23);
-        if(Y>0)for(float Mark:Marks){
+        if(Y>0)for(float Mark:Landmarks){
             if(FMath::Abs(FMath::Fmod(X,4560.f)-Mark)<(Mark==144?79:42)){
                 Y=Rail(X)-(Y-Rail(X));
                 break;
@@ -121,7 +131,7 @@ void FRailSession::Landscape()
     }
     for(int K=FMath::Max(0,FMath::FloorToInt((D-Range)/4560));K*4560<D+Range;K++)
         for(int J=0;J<7;J++){
-            float X=4560*K+Marks[J];
+            float X=4560*K+Landmarks[J];
             if(FMath::Abs(X-D)<Range+60)Sites.Add({-10-K*7-J,10+J,{X,0,0}});
         }
     float V=Rail(Village)+24;
@@ -229,11 +239,13 @@ void FRailSession::World(FRailFrame& F)
         float D=Centre(J);
         TrainModel(D,&Run.Cars[J]);
         float Front=J?Centre(J-1):Run.Train;
-        FVector A=FVector(D,Rail(D),0)+FRotator(0,Heading(D),0).Vector()*3.32f;
-        FVector B=FVector(Front,Rail(Front),0)-FRotator(0,Heading(Front),0).Vector()*(J?3.32f:4.28f);
-        Model(J?TEXT("gang1"):TEXT("gang0"),(A+B)*.5f,(B-A).Rotation(),{(B-A).Size()/(J?1.51f:3.99f),1,1});
+        FVector A=OnTrain(D,4.72f,0,0);
+        FVector B=OnTrain(Front,J?-4.72f:-5.82f,0,0);
+        Model(J?TEXT("gang1"):TEXT("gang0"),(A+B)*.5f,(B-A).Rotation(),{(B-A).Size(),1,1});
     }
     for(auto& C:Run.Park)if(FMath::Abs(C.Parked-Eye.X)<Range)TrainModel(C.Parked,&C);
+    SolidEnd=Layers[0].P.Num();
+    DrawEffects(F);
     Peers();
     for(auto& Z:Enemies)Model(FString::Printf(TEXT("walker%d"),int(Time*6)%4),Z.At,FRotator(0,(Player-Z.At).Rotation().Yaw,0));
     if(!Aboard && Cut<=0 && Page==2){
@@ -244,19 +256,20 @@ void FRailSession::World(FRailFrame& F)
 void FRailSession::Scene(FRailFrame& F)
 {
     for(auto& L:Layers)L.Clear();
+    Bodies.Reset();BulbPositions.Reset();SolidEnd=0;
     Origin=FMath::FloorToInt(Run.Train/2280)*2280;
     float D=Run.Train,Y=Rail(D),U=Zone(D);
     FVector Train(D,Y,0);
     Camera=FRotator(Pitch,Yaw+(Aboard?Heading(D):0),0);
     bool Studio=Panel==1||Page==5||Page==6;
     if(Page==5||Page==6){
-        Eye={float(Origin)-11.8f,0,4.35f};
+        Eye={float(Origin)-14.85f,0,5.25f};
         Camera=FRotator(-11,0,0);
         const float Height[]={.92f,1.82f,1.72f,1.82f,2.1f,2.1f,2.1f,1.52f};
         const float Zoom[]={3.75f,2.43f,4.9f,5.6f};
-        float Scale=Page==5?1.f:Zoom[Row];
+        float Scale=Page==5?1.f:Zoom[Row]*1.19f;
         Model(FString::Printf(TEXT("%s%d"),Page==5?TEXT("car"):TEXT("prop"),Row),
-            {float(Origin),4.42f,Page==5?2.05f-Height[Row]:2.05f},
+            {float(Origin),5.44f,Page==5?2.37f-Height[Row]*1.18f:2.37f},
             FRotator(0,(Page==5?72.f:38.f)+9*Wave(Time*.59f),0),FVector(Scale));
     }else if(Studio){
         Eye={float(Origin)-2.85f,0,2};Camera=FRotator::ZeroRotator;
@@ -264,19 +277,24 @@ void FRailSession::Scene(FRailFrame& F)
     }else{
         if(Page<=1){
             float A=Page==1?1+Intro*.13f:1.04f+.13f*Wave(Time*.11f);
-            Eye=Train+FVector(15*FMath::Cos(A),15*Wave(A),4.5f);
-            Camera=(Train+FVector(0,0,2)-Eye).Rotation();
+            Eye=Train+FVector(18*FMath::Cos(A),18*Wave(A),5.45f);
+            Camera=(Train+FVector(0,0,2.52f)-Eye).Rotation();
             if(Page==0)Camera.Yaw-=18;
         }else if(Cut>0){
             FVector P(Village,Rail(Village)+24,1);
             Eye=P+FVector(11-Cut*4,-17-Cut,7+Cut);
             Camera=(P-Eye).Rotation();
         }else if(!Aboard)Eye=Player+FVector(0,0,Riding?2.55f:1.68f);
-        else if(Cab)Eye=Train+FRotator(0,Heading(D),0).RotateVector({-2.37f,1.08f,3.22f});
+        else if(Cab)Eye=Train+FRotator(0,Heading(D),0).RotateVector({-3.98f,1.51f,3.47f});
         else{
-            Eye=Train+FVector(0,0,3)-Camera.Vector()*(U>778&&U<964?8.f:17.f);
+            Eye=Train+FVector(0,0,3.82f)-Camera.Vector()*(U>778&&U<964?9.f:20.f);
             Eye.Z=FMath::Max(.65f,Eye.Z);
-            if(U>778&&U<964){Eye.Y=FMath::Clamp(Eye.Y,-3.6f,3.6f);Eye.Z=FMath::Min(4.5f,Eye.Z);}
+            if(U>778&&U<964){
+                // Keep the chase camera between the carriage roof and the arched ceiling.
+                Eye.Y=FMath::Clamp(Eye.Y,-3.6f,3.6f);
+                const float Side=FMath::Clamp((FMath::Abs(Eye.Y)-2.4f)/1.2f,0.f,1.f);
+                Eye.Z=FMath::Lerp(5.58f,FMath::Min(4.35f,Eye.Z),Side);
+            }
         }
         if(Aboard||Page<2||Cut>0)Eye.Z=FMath::Max(Eye.Z,Ground(Eye.X,Eye.Y)+.85f);
         World(F);
@@ -294,7 +312,9 @@ void FRailSession::Scene(FRailFrame& F)
     float Snow=U>1820?.4f+Rain*.6f:0;
     F.Weather={Night(),Snow>0||U<455?0.f:Rain,Snow,U<455?Rain:0};
     F.Clock={Time,Run.Clock,1-Ease(Run.Clock,0,11),Rain*FMath::Pow(FMath::Max(0.f,Wave(Time*2)),100.f)};
-    F.World={0,float(Options[0]),Rain,float(Origin%65536)};
+    const float Wet=U>=455&&U<=1820&&!Studio&&F.Tunnel.W<.5f?
+        Ease(Run.Weather,25,36)*(1-Ease(Run.Weather,52,80)):0.f;
+    F.World={0,float(Options[0]),Wet,float(Origin%65536)};
     F.Light={Y,Base(D),Has(3)&&Run.Lights?1.f:0.f,Flash*10};
     F.Grading={1,1,1,0};
     F.Story={D,0,float(Run.Stage),Run.Health};

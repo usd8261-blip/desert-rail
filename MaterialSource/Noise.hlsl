@@ -14,5 +14,17 @@ struct RailNoise {
     float cloud(float2 p) {
         return .53*noise(p)+.27*noise(p*2.15+11.)+.14*noise(p*4.4-3.)+.06*noise(p*9.);
     }
+    float pool(float2 p,float wet) {
+        float edge=noise(p*.29)+.17*noise(p*1.6)+.047*noise(p*9.);
+        return saturate(wet*3.)*smoothstep(.77,.83,edge+wet*.165);
+    }
+    float2 ripple(float2 p,float t,float rain) {
+        float2 id=floor(p*1.42), q=frac(p*1.42)-.5;
+        float age=frac(t*1.47+hash(id));
+        q+=.14*(float2(hash(id+9.),hash(id-4.))-.5);
+        float r=length(q), d=r-age*.41;
+        float ring=cos(d*87.)*saturate(1.-abs(d)*9.)*(1.-age);
+        return q/(.01+r)*ring*rain+.1*float2(sin(p.x*11.+t),sin(p.y*8.-t*.7));
+    }
 };
 RailNoise rn;

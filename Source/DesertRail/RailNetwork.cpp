@@ -124,12 +124,17 @@ void FRailSession::Network(float Dt,const FRailInput& I)
     }
     Enemies.Reset();
     for(int IActor=0;IActor<N;IActor++){FVector P;Data<<P;Enemies.Add({P,0});}
-    if(!Aboard&&CarAt()>=0){
+    if(!Aboard&&TrainFloor(Player)>.01f&&FMath::Abs(Player.Y-Rail(Player.X))<4.5f&&Player.X<Run.Train&&Player.X>Centre(Run.Cars.Num())){
         float Side=Player.Y-Rail(Player.X);
         Player.X+=Copy.Train-Run.Train;Player.Y=Rail(Player.X)+Side;
     }
+    // Replication refreshes the arrays every snapshot. Preserve local decals on matching cars.
+    for(int CarIndex=0;CarIndex<Copy.Cars.Num()&&CarIndex<Run.Cars.Num();++CarIndex)
+        if(Copy.Cars[CarIndex].Kind==Run.Cars[CarIndex].Kind)Copy.Cars[CarIndex].VisualId=Run.Cars[CarIndex].VisualId;
+    for(auto& Parked:Copy.Park)for(const auto& Old:Run.Park)
+        if(Old.Parked==Parked.Parked&&Old.Kind==Parked.Kind)Parked.VisualId=Old.VisualId;
     Run=MoveTemp(Copy);Speed=V;
-    if(Aboard)Player={Run.Train,Rail(Run.Train),1.11f};
+    if(Aboard)Player={Run.Train,Rail(Run.Train),Deck};
 }
 void FRailSession::Peers()
 {

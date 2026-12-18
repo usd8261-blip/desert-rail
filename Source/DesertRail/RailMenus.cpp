@@ -31,8 +31,10 @@ void FRailSession::Start(bool Resume)
     if(Resume&&!Load(Slot,Next)){Say(TEXT("В этом слоте нет сохранения"));return;}
     if(!Resume)Next.Seed=FMath::RandRange(1,65535);
     Run=MoveTemp(Next);
+    Clouds.Reset();Marks.Reset();ExhaustDelay=LastSpeed=0;LastHeading=Heading(Run.Train);
+    Swing=SwingRate=FVector2D::ZeroVector;
     Aboard=true;Riding=Cab=Lamp=Radio=false;Speed=Yaw=Intro=Cut=MessageTime=Note=Jump=0;Pitch=-12;
-    Player={Run.Train,Rail(Run.Train),1.11f};
+    ExitSide=1;Player={Run.Train,Rail(Run.Train),Deck};
     Enemies.Reset();Menu(Resume?2:1);Landscape();
 }
 FBox2D FRailSession::MenuButton(int N,float W,float H)const
@@ -128,7 +130,7 @@ void FRailSession::Choose(int Step)
         if(Run.Stock[2]<Costs[J][0]||Run.Stock[3]<Costs[J][1]){Say(TEXT("Недостаточно материалов"));return;}
         if(Page==5){
             if(Run.Cars.Num()>=64){Say(TEXT("Достигнут предел состава"));return;}
-            for(auto& P:Run.Park)if(FMath::Abs(P.Parked-Centre(Run.Cars.Num()))<8){Say(TEXT("Освободи путь за составом"));return;}
+            for(auto& P:Run.Park)if(FMath::Abs(P.Parked-Centre(Run.Cars.Num()))<PitchCar-.05f){Say(TEXT("Освободи путь за составом"));return;}
             FRailCar Car;Car.Kind=J;Run.Cars.Add(Car);
             if(J==1)Run.Storage[2]+=12;
         }else{
@@ -300,9 +302,12 @@ void FRailSession::Input(const FRailInput& I)
         else if(CarAt()>=0){
             int J=CarAt();auto& Car=Run.Cars[J];
             if(K==Keys[RailKey::Furniture])Menu(6);
-            if(K==Keys[RailKey::Door])Car.Closed=!Car.Closed;
+            if(K==Keys[RailKey::Door]&&Car.HasDoors()){
+                if(!Car.Closed&&FMath::Abs(LocalTrain(Player,Centre(J)).Y)>1.85f)Say(TEXT("Отойдите от двери"));
+                else Car.Closed=!Car.Closed;
+            }
             if(K==Keys[RailKey::Paint])Car.Paint=(Car.Paint+1)%4;
-            if(K==Keys[RailKey::Roof])Player.Z=4.2f;
+            if(K==Keys[RailKey::Roof]&&Car.Covered()){Player.Z=5.f;Jump=0;}
             if(Car.Prop>=0){
                 if(K==Keys[RailKey::MoveL]||K==Keys[RailKey::MoveR])Car.Place.Y=FMath::Clamp(Car.Place.Y+(K==Keys[RailKey::MoveL]?-.2f:.2f),-1.f,1.f);
                 if(K==Keys[RailKey::MoveF]||K==Keys[RailKey::MoveB])Car.Place.X=FMath::Clamp(Car.Place.X+(K==Keys[RailKey::MoveF]?.2f:-.2f),-2.6f,2.6f);
@@ -332,6 +337,7 @@ bool FRailSession::Tick(const FRailInput& I,FRailFrame& Frame)
         if(Radio&&(!Effect.IsValid()||!Effect->IsPlaying()))Audio(FMath::FRand()<.015f?TEXT("secret-radio"):TEXT("music"),false);
         Simulate(I,Dt);
     }
+    if(Page<=2&&!Panel&&Dt>0)UpdateEffects(Dt);
     Landscape();Scene(Frame);
     return !Quit;
 }
@@ -393,6 +399,46 @@ void FRailSession::Preview(int Frame)
     if(Frame==874){Menu(9);}
     if(Frame==898){Menu(16);}
     if(Frame==922){Menu(6);Row=1;}
+    if(Frame==946){
+        Menu(2);TestTrain();Run.Train=80;Run.Clock=41;Run.Weather=4;
+        Aboard=Cab=false;Player={90,10,0};Yaw=-138;Pitch=5;
+    }
+    if(Frame==970){Player={73,-14,0};Yaw=77;Pitch=4;}
+    if(Frame==994){Aboard=Cab=true;Yaw=0;Pitch=-6;}
+    if(Frame==1018){Aboard=Cab=false;Player={Centre(0)+2,11,0};Yaw=-101;Pitch=4;}
+    if(Frame==1042){Run.Train=1211;Aboard=true;Yaw=139;Pitch=-13;}
+    if(Frame==1066){Run.Train=916;Cab=false;Yaw=0;Pitch=-12;}
+    if(Frame==1090){Run.Train=80;Cab=Aboard=false;Player={Centre(0),0,Deck};Yaw=0;Pitch=0;}
+    if(Frame==1114){
+        Player={82,-5,0};Yaw=90;Pitch=16;Enemies.Reset();Marks.Reset();
+    }
+    if(Frame==1118){
+        Enemies.Add({FVector(82,3,2),0});
+        Fire();
+        const bool Blocked=Enemies.Num()==1&&Marks.Num()==1&&Marks[0].Id==0;
+        UE_LOG(LogTemp,Display,TEXT("FX_OCCLUSION blocked=%d"),Blocked);
+        Enemies.Reset();
+    }
+    if(Frame==1138){
+        Player={82,-6,0};Yaw=90;Pitch=-5;
+    }
+    if(Frame==1141){
+        Enemies.Add({FVector(82,-3,0),0});
+        Fire();
+        UE_LOG(LogTemp,Display,TEXT("FX_IMPACT enemies=%d marks=%d"),Enemies.Num(),Marks.Num());
+        Pitch=-19;
+    }
+    if(Frame==1162){
+        Run.Train=1008;Run.Weather=54;Run.Clock=27;
+        Player={1015,10,0};Yaw=-114;Pitch=-13;
+    }
+    if(Frame==1186){Run.Weather=38;}
+    if(Frame==1210){Run.Weather=0;Run.Clock=62;Player={Centre(0)-.7f,0,Deck};Pitch=-10;Yaw=33;SwingRate.Y=55;}
+    if(Frame==1234){Aboard=true;Speed=19;Pitch=-7;Yaw=121;}
+    if(Frame==1306){
+        UE_LOG(LogTemp,Display,TEXT("FX_MOVING puffs=%d swing=%.2f lamps=%d"),Clouds.Num(),Swing.Size(),BulbPositions.Num());
+        Speed=0;Aboard=false;Player={Centre(0)-2.9f,0,Deck};Pitch=1;Yaw=0;Run.Clock=102;
+    }
 }
 void FRailSession::TestKeys()
 {
@@ -432,4 +478,49 @@ void FRailSession::TestKeys()
     MessageTime=0;
     UE_LOG(LogTemp,Display,TEXT("NATIVE_INPUT keys=%d ok=%d"),Seen.Num(),int(OK));
     if(!OK)UE_LOG(LogTemp,Error,TEXT("Control test failed"));
+}
+
+void FRailSession::TestTrain()
+{
+    int Checks=0,Errors=0;
+    Run=FRailRun();Run.Stage=3;Speed=0;
+    for(int Kind:{4,5,6,2,1,7,3,0})Run.Cars.AddDefaulted_GetRef().Kind=Kind;
+    for(float D:{80.f,341.f,915.f,1224.f}){
+        Run.Train=D;Aboard=false;Player.X=D;Landscape();
+        for(float S:{-1.f,1.f}){
+            for(int I=-1;I<Run.Cars.Num();++I){
+                float X=I<0?D:Centre(I),U=I<0?CabDoor:0;
+                bool OK=true;
+                Player=OnTrain(X,U,S*3.98f,0);
+                if(I>=0&&Run.Cars[I].HasDoors()){
+                    Run.Cars[I].Closed=true;
+                    OK&=!Clear(OnTrain(X,0,S*2.12f,Deck));
+                    Interact(true);OK&=!Run.Cars[I].Closed;
+                }
+                float Last=0;
+                for(int Step=0;Step<=40;++Step){
+                    FVector P=OnTrain(X,U,S*(4-Step*.1f),Last);
+                    float F=TrainFloor(P);
+                    OK&=Clear(P)&&F>=Last&&F-Last<.36f;
+                    Last=F;
+                }
+                Interact(true);
+                OK&=Player.Z==Deck&&Last==Deck;
+                if(I<0){
+                    Interact(true);OK&=Aboard;Interact(true);
+                    OK&=!Aboard&&LocalTrain(Player,D).Y*S>3.7f;
+                }else{
+                    OK&=CarAt()==I;
+                    FVector A=OnTrain(X,4.7f,0,Deck),B=OnTrain(I?Centre(I-1):D,I?-4.7f:-5.8f,0,Deck);
+                    for(int J=0;J<=20;J++){
+                        FVector P=FMath::Lerp(A,B,J*.05f);
+                        OK&=Clear(P)&&TrainFloor(P)==Deck;
+                    }
+                }
+                Checks++;
+                if(!OK){Errors++;UE_LOG(LogTemp,Error,TEXT("Boarding D=%.0f car=%d side=%.0f"),D,I,S);}
+            }
+        }
+    }
+    UE_LOG(LogTemp,Display,TEXT("NATIVE_BOARD checks=%d errors=%d"),Checks,Errors);
 }

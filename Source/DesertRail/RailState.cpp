@@ -65,7 +65,7 @@ void FRailRun::Serialize(FArchive& Ar)
 bool FRailSession::Save(int32 Index)
 {
     FBufferArchive A;
-    uint32 Magic=0x44524e01;
+    uint32 Magic=0x44524e02;
     A<<Magic;Run.Serialize(A);
     uint32 CRC=FCrc::MemCrc32(A.GetData(),A.Num());A<<CRC;
     return WriteFile(PathFor(Index,Sandbox),A);
@@ -79,8 +79,17 @@ bool FRailSession::Load(int32 Index,FRailRun& Out)
     if(CRC!=FCrc::MemCrc32(B.GetData(),B.Num()-4))return false;
     FMemoryReader A(B);
     uint32 Magic=0;A<<Magic;
-    if(Magic!=0x44524e01)return false;
+    if(Magic!=0x44524e01&&Magic!=0x44524e02)return false;
     Out.Serialize(A);
+    if(!A.IsError()&&Magic==0x44524e01){
+        // Keep parked cars behind the longer consist without moving the locomotive.
+        Out.Park.Sort([](const FRailCar& ACar,const FRailCar& BCar){return ACar.Parked>BCar.Parked;});
+        float Limit=Out.Train-FirstCar-Out.Cars.Num()*PitchCar;
+        for(auto& Car:Out.Park){
+            Car.Parked=FMath::Min(Car.Parked,Limit);
+            Limit=Car.Parked-PitchCar;
+        }
+    }
     return !A.IsError() && A.Tell()==B.Num()-4 && Out.Day>0 && Out.Train>=0;
 }
 void FRailSession::Refresh()
@@ -130,6 +139,18 @@ FRailSession::FRailSession(ARailEngine* InOwner,bool Test):Owner(InOwner),Sandbo
         if(!FFileHelper::LoadFileToArray(B,*(RootPath()/Name))||B.Num()%60)continue;
         auto& M=Models.Add(FPaths::GetBaseFilename(Name));
         M.SetNumUninitialized(B.Num()/20);FMemory::Memcpy(M.GetData(),B.GetData(),B.Num());
+        // Shared palette used by the building generator and legacy rail segments.
+        const bool Prop=Name.StartsWith(TEXT("prop"));
+        const bool Track=Name==TEXT("rail.mesh")||Name==TEXT("far.mesh");
+        if(Prop||Track||Name.StartsWith(TEXT("house"))||Name.StartsWith(TEXT("cottage"))||Name.StartsWith(TEXT("site"))){
+            for(auto& Pt:M)if(!Pt.Tag){
+                const int RGB=Pt.R*65536+Pt.G*256+Pt.B;
+                if(Prop)Pt.Tag=Pt.R>Pt.B+13?11:10;
+                else if(Track)Pt.Tag=RGB==0x9a6d4b||RGB==0x583b31||RGB==0x937351||RGB==0x6a4937?11:10;
+                else if(RGB==0x714532||RGB==0xaa7144||RGB==0x98633f)Pt.Tag=11;
+                else if(RGB==0x39464a||RGB==0x687579||RGB==0x384849)Pt.Tag=10;
+            }
+        }
     }
     UE_LOG(LogTemp,Display,TEXT("NATIVE_MODELS %d"),Models.Num());
     DefaultKeys();

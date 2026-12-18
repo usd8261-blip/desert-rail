@@ -7,6 +7,7 @@
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureObject.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionComponentMask.h"
@@ -63,6 +64,7 @@ struct FGraph
         M->Expressions.Empty();
         M->BaseColor=FColorMaterialInput();
         M->Roughness=FScalarMaterialInput();
+        M->Metallic=FScalarMaterialInput();
         M->EmissiveColor=FColorMaterialInput();
         M->Opacity=FScalarMaterialInput();
         M->Normal=FVectorMaterialInput();
@@ -163,7 +165,16 @@ int32 URailBakeCommandlet::Main(const FString& Params)
         auto* P=G.Program(TEXT("Surface"),TEXT("Pigment Tags Portrait Geo Track Climate Features Timers Lamps"),0);
         G.M->BaseColor.Connect(0,G.Mask(P,false));
         G.M->Roughness.Connect(0,G.Mask(P,true));
-        G.M->EmissiveColor.Connect(0,G.Program(TEXT("Glow"),TEXT("Pigment Tags Timers Lamps Bore LocalFX"),650,true));
+        auto* Mirror=G.Node<UMaterialExpressionTextureObjectParameter>(-1500,-470);
+        Mirror->ParameterName=TEXT("WetView");
+        Mirror->Texture=Family;
+        Mirror->ExpressionGUID=FGuid::NewGuid();
+        G.Sources.Add(TEXT("WetView"),Mirror);
+        G.M->EmissiveColor.Connect(0,G.Program(TEXT("Glow"),TEXT("Pigment Tags Timers Lamps Bore LocalFX Features Climate WetView ReflectEye ReflectFront ReflectRight ReflectUp"),650,true));
+        G.M->bTangentSpaceNormal=false;
+        G.M->Normal.Connect(0,G.Program(TEXT("Finish"),TEXT("Tags Features Timers Climate"),1020,true));
+        auto* Metal=G.Program(TEXT("Alloy"),TEXT("Tags Features Lamps"),1350,true);
+        G.M->Metallic.Connect(0,Metal);
         if(!G.Finish()) return 3;
     }
     {

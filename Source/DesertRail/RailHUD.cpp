@@ -144,7 +144,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
                 if(SlotText[J]!=TEXT("Свободно"))Rect(U+48,Y0+251,4,4,J==Slot?Ink:Teal);
             }
             Text(X,Y0+284,16,TEXT("Слот ")+Num(Slot+1)+TEXT("    ·    ")+SlotText[Slot],ReadySlot()?Teal:White,1,0,362);
-            Text(W-33,B-42,14,TEXT("СБОРКА   2.1.0"),Fog,1,1);
+            Text(W-33,B-42,14,TEXT("СБОРКА   2.2.0"),Fog,1,1);
         }else{
             Rect(0,0,W,B,Glass);
             TileBox(X-32,Y0+116,426,472,18,Ink);
@@ -276,7 +276,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
                 if(Pick)Chevron(X+A-28,Middle,1,C);
             }
         }
-        if(Main)Text(X,B-52,14,TEXT("ВЕРСИЯ  2.1.0"),Fog,1);
+        if(Main)Text(X,B-52,14,TEXT("ВЕРСИЯ  2.2.0"),Fog,1);
         else Text(X,B-61,16,Page==9?TEXT("Enter   Играть      Del   Удалить      Esc   Назад"):Page==4||Page==7?TEXT("← →   Изменить      Enter   Выбрать      Esc   Назад"):TEXT("Enter   Выбрать        Esc   Назад"),Fog);
     }else if(Panel==1){
         const TCHAR* Names[]={TEXT("Консервы"),TEXT("Вода"),TEXT("Доски"),TEXT("Металл"),TEXT("Канистры"),TEXT("Патроны"),TEXT("Батарейки")};
@@ -390,7 +390,11 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
                 Tip(Key::Forward,TEXT("Тяга"));Tip(Key::Back,TEXT("Тормоз"));Tip(Key::Use,TEXT("Выйти"));
                 if(Speed<.1f&&!Guest)Tip(Key::Manage,TEXT("Состав"));else Tip(Key::View,TEXT("Камера"));
             }else if(CarAt()>=0){
-                Tip(Key::Door,TEXT("Дверь"));Tip(Key::Furniture,TEXT("Мебель"));Tip(Key::Roof,TEXT("Крыша"));Tip(Key::Paint,TEXT("Цвет"));
+                const auto& Car=Run.Cars[CarAt()];
+                if(Car.HasDoors())Tip(Key::Door,TEXT("Дверь"));
+                Tip(Key::Furniture,TEXT("Мебель"));
+                if(Car.Covered())Tip(Key::Roof,TEXT("Крыша"));
+                Tip(Key::Paint,TEXT("Цвет"));
             }else{
                 Tip(Key::Bag,TEXT("Рюкзак"));Tip(Key::Map,TEXT("Карта"));Tip(Key::Torch,TEXT("Фонарь"));
                 if(GapToTrain()<6&&Speed<.1f&&!Guest)Tip(Key::Build,TEXT("Верстак"));

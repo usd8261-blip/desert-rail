@@ -5,8 +5,11 @@
 struct FRailCar
 {
     int32 Kind=0,Paint=0;
+    int32 VisualId=0; // Session-only identity, follows shunting and uncoupling.
     float Crop=-1;
     bool Closed=false;
+    bool HasDoors()const{return Kind==4||Kind==5;}
+    bool Covered()const{return Kind==2||Kind>=4;}
     int32 Prop=-1;
     FVector Place=FVector(1,1,.4);
     FRotator Rotation=FRotator::ZeroRotator;
@@ -124,12 +127,36 @@ private:
     void Model(const FString& Id,FVector At,FRotator R=FRotator::ZeroRotator,FVector Scale=FVector::OneVector,int32 Paint=0);
     void Box(FVector Base,FVector Size,FColor C,int Tag=0);
     void Face(FVector A,FVector B,FVector C,FVector D,FColor Color,int Tag=0);
-    void TrainModel(float Z,const FRailCar* Car);
+    void TrainModel(float Z,FRailCar* Car);
+    struct FCloud {FVector At,Velocity;float Age,Life,Size,Seed;};
+    struct FSurfaceRange {int First,End,Id;FVector At;FQuat Rot;};
+    struct FTrace {FVector At,Normal;float Distance;int Body;};
+    struct FMark {FVector At,Normal;int Id,Seed;float Born;bool Blood;};
+    TArray<FCloud> Clouds;
+    TArray<FSurfaceRange> Bodies;
+    TArray<FMark> Marks;
+    TArray<FVector> BulbPositions;
+    int SolidEnd=0,NextBody=1;
+    float ExhaustDelay=0,LastSpeed=0,LastHeading=0;
+    FVector2D Swing=FVector2D::ZeroVector,SwingRate=FVector2D::ZeroVector;
+    void UpdateEffects(float Dt);
+    void DrawEffects(FRailFrame& F);
+    void Pendants(FVector At,FRotator R,bool Moving);
+    FTrace TraceSurface(FVector Start,FVector Dir,float Range)const;
+    void Stain(FTrace Impact,bool Blood);
+    void DrawMark(const FMark& Mark);
     void Track(float Z,bool Other);
     float Rail(float D,bool Other=false) const;
     float Heading(float D) const;
     float Night() const;
-    float Centre(int32 I)const{return Run.Train-11.6f-I*8.15f;}
+    // Dimensions in Tools/train.js, metres relative to the track centre.
+    static constexpr float Deck=1.53f,PitchCar=11.2f,FirstCar=12.65f,CabDoor=-4.18f;
+    float ExitSide=1;
+    float Centre(int32 I)const{return Run.Train-FirstCar-I*PitchCar;}
+    FVector LocalTrain(FVector Point,float D)const;
+    FVector OnTrain(float D,float X,float Side,float Z)const;
+    float TrainFloor(FVector Point)const;
+    void TestTrain();
     int32 CarAt()const;
     bool Has(int32 Kind)const;
     bool Clear(FVector At)const;

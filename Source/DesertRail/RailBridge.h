@@ -16,7 +16,7 @@ struct FRailFrame
     const FVector2D* UV;
     uint32 End[4];
     struct FChannels {float X,Y,Z,W;};
-    FChannels Eye,Look,Train,Weather,Clock,World,Tunnel,Lake,Light,Station,Houses[3],Grading,Story;
+    FChannels Eye,Look,Train,Weather,Clock,World,Tunnel,Lake,Light,Station,Houses[3],Bulbs[4],Grading,Story;
     uint32 Flags;
     int32 Page;
     uint32 Wagons,Panel;
