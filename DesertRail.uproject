@@ -14,6 +14,8 @@
     }
   ],
   "Plugins": [
+    { "Name": "OnlineSubsystemNull", "Enabled": true },
+    { "Name": "OnlineSubsystemEOS", "Enabled": true, "WhitelistPlatforms": ["Win64", "Android"] },
     {
       "Name": "SteamVR",
       "Enabled": false

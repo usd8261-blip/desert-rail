@@ -10,7 +10,12 @@
 namespace {
 FString RootPath(){return FPaths::ProjectContentDir()/TEXT("RailData");}
 FString PathFor(int I,bool Test){
+#if PLATFORM_ANDROID
+    FString Root=FPaths::ProjectSavedDir()/(Test?TEXT("NativeTest"):TEXT("Runs"));
+#else
     FString Root=Test?FPaths::ProjectSavedDir()/TEXT("NativeTest"):FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"))/TEXT("DesertRailNative");
+ #endif
+    if(Test&&FParse::Param(FCommandLine::Get(),TEXT("RailNetGuest")))Root/=TEXT("NetGuest");
     return Root/FString::Printf(TEXT("run-%d.sav"),I+1);
 }
 bool WriteFile(const FString& Path,const TArray<uint8>& Data)
@@ -62,6 +67,7 @@ void FRailRun::Serialize(FArchive& Ar)
     Ar<<Lights<<School<<Reverse<<Cars<<Park<<Loot<<Left<<Fixed;
     for(int& N:Storage)Ar<<N;
 }
+bool FRailSession::SlotExists(int Index)const{return FPaths::FileExists(PathFor(Index,Sandbox));}
 bool FRailSession::Save(int32 Index)
 {
     FBufferArchive A;
@@ -154,8 +160,12 @@ FRailSession::FRailSession(ARailEngine* InOwner,bool Test):Owner(InOwner),Sandbo
     }
     UE_LOG(LogTemp,Display,TEXT("NATIVE_MODELS %d"),Models.Num());
     DefaultKeys();
+#if PLATFORM_ANDROID
+    Options[0]=100;Options[1]=Options[3]=Options[4]=Options[9]=0;
+#endif
     SaveOptions(false);
     if(!Sandbox){
+#if PLATFORM_WINDOWS
         FString Home=FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"));
         for(int I=0;I<5;I++){
             FString Path=PathFor(I,false);
@@ -167,6 +177,7 @@ FRailSession::FRailSession(ARailEngine* InOwner,bool Test):Owner(InOwner),Sandbo
             }
         }
         Run=FRailRun();
+#endif
     }else{
         FRailRun Probe;TArray<uint8> Data;
         if(FFileHelper::LoadFileToArray(Data,*(FPaths::ProjectSavedDir()/TEXT("NativeTest/legacy.sav")))){

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root xmlns:android="http://schemas.android.com/apk/res/android">
+  <gradleProperties>
+    <insert>DISABLE_MINIFY=1
+    </insert>
+  </gradleProperties>
+  <init>
+    <setBoolFileExists result="railPortal" file="$S(AbsProjectDir)/Intermediate/Mobile/eos-sdk.aar"/>
+    <setStringFromProperty result="railScheme" ini="Engine" section="OnlineSubsystemEOS" property="RailLoginScheme" default="eos.unconfigured.desertrail"/>
+  </init>
+  <resourceCopies>
+    <if condition="railPortal">
+      <true>
+        <copyFile src="$S(AbsProjectDir)/Intermediate/Mobile/libEOSSDK.so" dst="$S(BuildDir)/libs/$S(Architecture)/libEOSSDK.so" />
+      </true>
+      <false>
+        <copyFile src="$S(AbsEngineDir)/Source/ThirdParty/EOSSDK/SDK/Bin/Android/libs/$S(Architecture)/libEOSSDK.so" dst="$S(BuildDir)/libs/$S(Architecture)/libEOSSDK.so" />
+      </false>
+    </if>
+  </resourceCopies>
+  <soLoadLibrary>
+    <insert>System.loadLibrary("EOSSDK");
+    </insert>
+  </soLoadLibrary>
+  <buildscriptGradleAdditions>
+    <if condition="railPortal">
+      <true>
+        <insert>dependencies { classpath 'com.android.tools:r8:8.3.37' }
+        </insert>
+      </true>
+    </if>
+  </buildscriptGradleAdditions>
+  <buildGradleAdditions>
+    <if condition="railPortal">
+      <true>
+        <insertValue value="&#10;dependencies { implementation files(&quot;$S(AbsProjectDir)/Intermediate/Mobile/eos-sdk.aar&quot;) }&#10;"/>
+        <insertValue value="android { defaultConfig { resValue 'string', 'eos_login_protocol_scheme', '$S(railScheme)' } }&#10;"/>
+        <insert>
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.3.1'
+    implementation 'androidx.security:security-crypto:1.0.0'
+    implementation 'androidx.browser:browser:1.4.0'
+}
+android {
+    defaultConfig { ndk { abiFilters 'arm64-v8a' } }
+    packagingOptions {
+        pickFirst 'lib/arm64-v8a/libEOSSDK.so'
+        doNotStrip '*/arm64-v8a/libEOSSDK.so'
+        exclude 'build-data.properties'
+        exclude 'lib/x86_64/libEOSSDK.so'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+        </insert>
+      </true>
+    </if>
+  </buildGradleAdditions>
+  <gameActivityOnCreateAdditions>
+    <if condition="railPortal">
+      <true>
+        <insert>com.epicgames.mobile.eossdk.EOSSDK.init(this);
+        </insert>
+      </true>
+    </if>
+  </gameActivityOnCreateAdditions>
+</root>

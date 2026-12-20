@@ -6,3 +6,10 @@ Saved/
 *.sln
 Builds/
 *.log
+/Config/Android/AndroidEngine.ini
+/Config/Windows/WindowsEngine.ini
+/Build/Android/src/
+*.keystore
+*.jks
+*.pfx
+*.pem

@@ -1,5 +1,7 @@
 #include "RailSession.h"
 #include "RailMode.h"
+#include "RailOnline.h"
+#include "Misc/ScopeExit.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 namespace {
@@ -69,6 +71,22 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
         Glyph.Font=GEngine->GetLargeFont();
         H.Surface()->DrawItem(Glyph);
     };
+#if PLATFORM_ANDROID
+    ON_SCOPE_EXIT {
+        for(const auto& Btn:TouchButtons(W,B)){
+            Rect(Btn.X-71,Btn.Y-36,142,72,Glass);
+            Rect(Btn.X-71,Btn.Y+33,142,3,Gold);
+            Text(Btn.X,Btn.Y-13,21,Btn.Caption,White,1,.5f,136);
+        }
+        if(Page==2&&!Panel&&Cut<=0){
+            Rect(58,B-420,218,216,Glass);
+            Text(167,B-406,22,Aboard?TEXT("Тяга"):TEXT("Вперёд"),Gold,1,.5f);
+            Text(167,B-252,22,Aboard?TEXT("Тормоз"):TEXT("Назад"),Gold,1,.5f);
+            if(!Aboard)Text(167,B-328,24,TEXT("<                  >"),White,1,.5f);
+            Rect(153,B-326,28,28,Gold);
+        }
+    };
+#endif
     auto Chip=[&](float X,float Y,const FString& T,Color C){
         float A=FMath::Max(25.f,Len(T,14)+14);
         Rect(X,Y+2,A,23,Color(.01f,.018f,.024f));Rect(X,Y,A,22,C);
@@ -144,7 +162,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
                 if(SlotText[J]!=TEXT("Свободно"))Rect(U+48,Y0+251,4,4,J==Slot?Ink:Teal);
             }
             Text(X,Y0+284,16,TEXT("Слот ")+Num(Slot+1)+TEXT("    ·    ")+SlotText[Slot],ReadySlot()?Teal:White,1,0,362);
-            Text(W-33,B-42,14,TEXT("СБОРКА   2.2.0"),Fog,1,1);
+            Text(W-33,B-42,14,TEXT("СБОРКА   2.3.0"),Fog,1,1);
         }else{
             Rect(0,0,W,B,Glass);
             TileBox(X-32,Y0+116,426,472,18,Ink);
@@ -169,22 +187,77 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
         }
         Text(34,B-42,15,Cap(Key::Help)+TEXT("   Управление")+(StartPage?TEXT("         ← →   Выбрать слот"):TEXT("")),Fog);
     }else if(Page==16||Page==17){
-        const float X=W/2-282;
-        Rect(0,0,W,B,Glass);Rect(X-48,Y0+74,660,572,Ink);
-        Text(X,Y0+108,15,TEXT("СОВМЕСТНЫЙ РЕЙС     /     2–4 ИГРОКА"),Gold);
-        Text(X,Y0+142,32,Page==16?TEXT("Пригласить друзей"):TEXT("Войти в рейс"),White,2);
+        const float X=W/2-390;
+        auto* Net=Online();
+        const bool Host=Page==16,Direct=Net->Route==URailOnline::Direct;
+        Rect(0,0,W,B,Glass);Rect(X-36,Y0+78,852,573,Ink);
+        Text(X,Y0+104,15,TEXT("СОВМЕСТНЫЙ РЕЙС     /     2–4 ИГРОКА"),Gold);
+        Text(X,Y0+132,32,Host?TEXT("Пригласить друзей"):TEXT("Войти в рейс"),White,2);
+        Rect(X+470,Y0+121,310,55,Tile);
+        Text(X+625,Y0+137,18,TEXT("Ник · ")+Net->Nick+TEXT("   [N]"),Jade,1,.5f);
+        const TCHAR* Tabs[]={TEXT("Прямой IP"),TEXT("Локальная сеть"),TEXT("Интернет · EOS")};
+        for(int J=0;J<3;J++){
+            bool Active=Net->Route==J;
+            Rect(X+260*J,Y0+192,256,52,Tile);
+            if(Active)Rect(X+260*J,Y0+241,256,3,Gold);
+            Text(X+260*J+128,Y0+206,18,Tabs[J],Active?Gold:Fog,1,.5f);
+        }
         auto Field=[&](float Y,const FString& Name,const FString& Value,bool Active){
-            Rect(X,Y,564,66,Tile);Rect(X,Y,3,66,Active?Gold:Line);
-            Text(X+18,Y+8,14,Name,Fog);Text(X+18,Y+30,21,Value+(Active&&FMath::Fmod(Time,1.f)<.55f?TEXT("|"):TEXT("")),White);
+            Rect(X,Y0+Y,508,76,Tile);Rect(X,Y0+Y,3,76,Active?Gold:Line);
+            Text(X+18,Y0+Y+9,15,Name,Fog);
+            Text(X+18,Y0+Y+34,23,Value+(Active&&FMath::Fmod(Time,1.f)<.55f?TEXT("|"):TEXT("")),White);
         };
-        if(Page==17)Field(Y0+218,TEXT("IPv4 ведущего"),HostIP,Row==0);
-        else Text(X,Y0+234,18,TEXT("Сообщите друзьям свой IPv4 и код рейса."),White,0);
-        Field(Y0+305,TEXT("Код рейса · 6 цифр"),Code,Page==16||Row==1);
-        Text(X,Y0+398,16,TEXT("Используйте доверенную локальную сеть или VPN."),Fog,0);
-        Text(X,Y0+423,16,TEXT("UDP 38572   /   Код передаётся открыто."),Fog,0);
-        Rect(X,Y0+469,564,57,Gold);
-        Text(W/2,Y0+484,20,Page==16?TEXT("Открыть рейс"):TEXT("Подключиться"),Ink,2,.5f);
-        Text(X,Y0+561,16,Page==17?TEXT("Tab   Сменить поле       Enter   Далее       Esc   Назад"):TEXT("Enter   Открыть рейс        Esc   Назад"),Fog);
+        if(Host){
+            Text(X,Y0+274,19,Direct?TEXT("Передай друзьям свой IPv4 и код"):TEXT("Сообщи друзьям свой ник и код"),White);
+            Text(X,Y0+309,16,TEXT("Оставь поле пустым для автоматического кода"),Fog);
+        }else if(Direct)Field(265,TEXT("IPv4 ведущего"),HostIP,Row==0);
+        else{
+            for(int J=0;J<2;J++){
+                Rect(X+448*J,Y0+265,60,76,Tile);
+                Text(X+448*J+30,Y0+286,24,J?TEXT("›"):TEXT("‹"),Gold,2,.5f);
+            }
+            Rect(X+66,Y0+265,376,76,Tile);
+            Text(X+254,Y0+274,20,Net->Results.Num()?TEXT("Ведущий · ")+Net->HostAt(Net->Selected):FString(TEXT("Список рейсов")),White,2,.5f,358);
+            Text(X+254,Y0+308,15,Net->Results.Num()?FString::Printf(TEXT("%d / %d     ·     Обновить список   R"),Net->Selected+1,Net->Results.Num()):FString(TEXT("Обновить список   ·   R")),Jade,1,.5f);
+        }
+        Text(X,Y0+346,15,Host?TEXT("Код рейса  ·  6 цифр"):TEXT("Код от ведущего  ·  6 цифр"),Fog);
+        for(int J=0;J<URailOnline::CodeLength;++J){
+            float U=X+J*86;
+            Rect(U,Y0+370,78,76,Tile);
+            bool Filled=J<Code.Len();
+            Rect(U,Y0+443,78,3,Filled?Jade:((Host||!Direct||Row==1)&&J==Code.Len()?Gold:Line));
+            Text(U+39,Y0+389,27,Filled?FString::Chr(Code[J]):FString(TEXT("–")),Filled?White:Fog,2,.5f);
+        }
+        const TCHAR* KeysPad[]={TEXT("1"),TEXT("2"),TEXT("3"),TEXT("4"),TEXT("5"),TEXT("6"),TEXT("7"),TEXT("8"),TEXT("9"),TEXT("."),TEXT("0"),TEXT("←")};
+        for(int J=0;J<12;J++){
+            float U=X+528+(J%3)*84,V=Y0+265+(J/3)*56;
+            Rect(U,V,80,52,Tile);
+            Text(U+40,V+12,21,KeysPad[J],J==11?Gold:White,1,.5f);
+        }
+        Text(X,Y0+463,16,!Net->Status.IsEmpty()?Net->Status:Net->Route==URailOnline::Epic?
+            TEXT("Epic P2P   ·   Ведущий остаётся в игре"):TEXT("UDP 38572   ·   Код передаётся открыто"),Fog,1,0,500);
+        const bool Unavailable=!Net->Available()||Net->Busy();
+        Rect(X,Y0+522,780,58,Unavailable?Tile:Gold);
+        Text(W/2,Y0+536,21,Net->Busy()?TEXT("Подожди…"):!Net->Available()?TEXT("Повторить попытку"):
+            Host?TEXT("Открыть рейс"):!Direct&&!Net->Results.Num()?TEXT("Найти рейсы"):TEXT("Подключиться"),Unavailable?Fog:Ink,2,.5f);
+        Text(X,Y0+603,16,!Host&&!Direct?TEXT("← →   Сеть       ↑ ↓   Рейс       Enter   Войти       Esc   Назад"):
+            TEXT("← →   Сеть       Tab   Поле       Enter   Далее       Esc   Назад"),Fog);
+        if(Net->EditingNick){
+            Rect(X-10,Y0+99,800,540,Ink);
+            Text(X,Y0+118,25,TEXT("Ник для рейса"),White,2);
+            Text(X+780,Y0+125,17,TEXT("A–Z и 0–9  ·  до 12 символов"),Fog,1,1);
+            Rect(X,Y0+169,774,62,Tile);
+            Text(X+18,Y0+185,23,Net->NickDraft+TEXT("|"),Jade);
+            for(int J=0;J<36;++J){
+                float U=X+86*(J%9),V=Y0+250+57*(J/9);
+                Rect(U,V,81,52,Tile);
+                Text(U+40,V+13,20,FString::Chr(URailOnline::Letters()[J]),White,1,.5f);
+            }
+            for(int J=0;J<3;++J){
+                Rect(X+260*J,Y0+499,254,60,J==2?Gold:Tile);
+                Text(X+260*J+127,Y0+516,18,J==0?TEXT("Отмена"):J==1?TEXT("Стереть"):TEXT("Готово"),J==2?Ink:White,2,.5f);
+            }
+        }
     }else if(Page==12||Page==15){
         const float X=L.X,A=L.Width;
         Rect(0,0,W,B,Glass);Rect(X-38,Y0+21,A+76,678,Ink);
@@ -276,7 +349,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
                 if(Pick)Chevron(X+A-28,Middle,1,C);
             }
         }
-        if(Main)Text(X,B-52,14,TEXT("ВЕРСИЯ  2.2.0"),Fog,1);
+        if(Main)Text(X,B-52,14,TEXT("ВЕРСИЯ  2.3.0"),Fog,1);
         else Text(X,B-61,16,Page==9?TEXT("Enter   Играть      Del   Удалить      Esc   Назад"):Page==4||Page==7?TEXT("← →   Изменить      Enter   Выбрать      Esc   Назад"):TEXT("Enter   Выбрать        Esc   Назад"),Fog);
     }else if(Panel==1){
         const TCHAR* Names[]={TEXT("Консервы"),TEXT("Вода"),TEXT("Доски"),TEXT("Металл"),TEXT("Канистры"),TEXT("Патроны"),TEXT("Батарейки")};
@@ -330,6 +403,11 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
             Text(40,103,17,Run.Stage==1?FString::Printf(TEXT("Северная   ·   %d м"),FMath::Abs(int(Village-Run.Train))):FString(TEXT("Диктофон на площади у школы")),White);
         }
         if(Linked){
+            if(URailOnline::ValidCode(Online()->ActiveCode)){
+                Rect(24,181,300,42,Glass);
+                Text(40,192,16,TEXT("Код рейса"),White);
+                Text(306,188,22,Online()->ActiveCode,Gold,2,1);
+            }
             Rect(24,143,300,35,Glass);
             Text(40,151,15,Cap(Key::Voice)+(Speaking?TEXT("   В эфире       "):TEXT("   Голос       "))+Cap(Key::Leave)+TEXT("   Выйти"),Speaking?Jade:White,1,0,270);
         }

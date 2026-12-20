@@ -69,6 +69,9 @@ private:
     friend class ARailEngine;
     ARailEngine* Owner;
     FString HostIP,Code;
+    class URailOnline* Online() const;
+    void NetClick(float X,float Y);
+    void Travel(const FString& Address);
     float NetDelay=0,NetAge=0;
     bool Guest=false,Linked=false,Speaking=false;
     void Network(float Dt,const FRailInput& I);
@@ -103,6 +106,12 @@ private:
     void Audio(const FString& Id,bool Talk=true);
     void SaveOptions(bool Write);
     bool Save(int32 Index);
+    bool SlotExists(int Index)const;
+    void TouchInput(FRailInput& I);
+    struct FButton {float X,Y;int Action;const TCHAR* Caption;};
+    TArray<FButton> TouchButtons(float W,float H)const;
+    FVector2D Fingers[10]={};
+    int TouchRole[10]={};
     bool Load(int32 Index,FRailRun& Out);
     void Refresh();
     void DeleteSlot(int Index);

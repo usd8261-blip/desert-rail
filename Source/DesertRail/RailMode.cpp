@@ -1,5 +1,6 @@
 #include "RailMode.h"
 #include "RailMesh.h"
+#include "RailOnline.h"
 #include "RailSession.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Camera/CameraComponent.h"
@@ -121,7 +122,11 @@ void ARailEngine::BeginPlay()
 void ARailEngine::InitializeLocal()
 {
     SetActorLocationAndRotation(FVector(0,0,12000),FRotator::ZeroRotator);
+#if UE_BUILD_SHIPPING
+    CheckRun=false;
+#else
     CheckRun=FParse::Param(FCommandLine::Get(),TEXT("RailTest"));
+#endif
     Core=new FRailSession(this,CheckRun);
     for(FString Name:{TEXT("Surface"),TEXT("Water"),TEXT("Glass"),TEXT("Vapour"),TEXT("Horizon"),TEXT("Atmosphere")})
     {
@@ -327,10 +332,35 @@ void ARailEngine::Check(FRailInput& I)
     };
     if(FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))){
         if(Frames==32||Frames==65)Tap(EKeys::Enter);
-        if(Frames==85){Tap(EKeys::F6);for(int J=0;J<6;J++)Tap(EKeys::Five);Tap(EKeys::Enter);}
+        if(Frames==85)Tap(EKeys::F6);
+        if(FParse::Param(FCommandLine::Get(),TEXT("RailDeviceTest"))){
+            if(Frames==87)Tap(EKeys::Left);
+            if(Frames>87&&Core->Page==16&&Core->Online()->Route==URailOnline::Epic&&Core->Online()->Available()&&Core->Code.IsEmpty()){
+                Tap(EKeys::Enter);
+            }
+            return;
+        }
+        if(Frames==87){if(FParse::Param(FCommandLine::Get(),TEXT("RailLANTest")))Tap(EKeys::Right);for(int J=0;J<6;J++)Tap(EKeys::Five);Tap(EKeys::Enter);}
         return;
     }
-    if(FParse::Param(FCommandLine::Get(),TEXT("RailNetGuest")))return;
+    if(FParse::Param(FCommandLine::Get(),TEXT("RailNetGuest"))){
+        if(GetWorld()->GetNetMode()==NM_Client)return;
+        if(Frames==32)Tap(EKeys::F9);
+        if(Frames==34){
+            if(FParse::Param(FCommandLine::Get(),TEXT("RailDeviceTest")))Tap(EKeys::Left);
+            if(FParse::Param(FCommandLine::Get(),TEXT("RailLANTest")))Tap(EKeys::Right);
+            else if(FParse::Param(FCommandLine::Get(),TEXT("RailIPTest"))){
+                for(auto K:{EKeys::One,EKeys::Two,EKeys::Seven,EKeys::Period,EKeys::Zero,EKeys::Period,EKeys::Zero,EKeys::Period,EKeys::One,EKeys::Tab})Tap(K);
+            }
+        }
+        if(FParse::Param(FCommandLine::Get(),TEXT("RailDeviceTest")))return;
+        if((Frames==40&&FParse::Param(FCommandLine::Get(),TEXT("RailIPTest")))||
+           (Core->Online()->Results.Num()&&Core->Code.IsEmpty())){
+            for(int J=0;J<6;J++)Tap(EKeys::Five);
+            Tap(EKeys::Enter);
+        }
+        return;
+    }
     if(Frames==32 || Frames==65) Tap(EKeys::Enter);
     if(Frames==100) P->InputKey(EKeys::W,IE_Pressed,1,false);
     if(Frames==139) Tap(EKeys::C);
@@ -355,6 +385,10 @@ void ARailEngine::Tick(float Dt)
     PC->GetMousePosition(X,Y);
     I.X=FMath::RoundToInt(X); I.Y=FMath::RoundToInt(Y);
     I.Focus=FSlateApplication::Get().IsActive(); I.Dt=Dt;
+#if PLATFORM_ANDROID
+    I.Focus=1;
+    if(!CheckRun)Core->TouchInput(I);
+#endif
     ++Frames;
     if(CheckRun){Check(I);if(!FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))&&!FParse::Param(FCommandLine::Get(),TEXT("RailNetGuest")))Core->Preview(Frames);}
     FRailFrame F{};
@@ -376,7 +410,69 @@ void ARailEngine::Tick(float Dt)
             UE_LOG(LogTemp,Display,TEXT("RAIL_TEST %d page=%d panel=%d train=%d speed=%.1f vertices=%u dt=%.3f"),Frames,F.Page,F.Panel,F.Has(14),F.Look.Z,F.End[3],Dt);
             FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("Port%d.png"),Frames),false,false);
         }
-        int Limit=FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))?1600:1330;
+        int Limit=FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))?1800:1330;
+        if(FParse::Param(FCommandLine::Get(),TEXT("RailPairTest")))Limit=6300;
+        if(FParse::Param(FCommandLine::Get(),TEXT("RailNetGuest"))&&Core->Linked)Limit=180;
         if(Frames==Limit) UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);
+    }
+}
+
+TArray<FRailSession::FButton> FRailSession::TouchButtons(float W,float H)const
+{
+    namespace K=RailKey;
+    TArray<FButton> List;
+    if(Page==1)return List;
+    if(Page!=0)List.Add({W*.5f,53,-1,TEXT("Назад")});
+    if(Page!=2||Panel||Cut>0)return List;
+    List.Add({W-91,H-288,K::Use,TEXT("Действие")});
+    List.Add({W-246,H-288,Aboard?K::View:K::Jump,Aboard?TEXT("Камера"):TEXT("Прыжок")});
+    List.Add({W-91,H-377,Aboard?K::Horn:K::Shoot,Aboard?TEXT("Гудок"):TEXT("Огонь")});
+    List.Add({W-246,H-377,Aboard?K::Reverse:K::Torch,Aboard?TEXT("Реверс"):TEXT("Фонарь")});
+    List.Add({W*.5f+322,53,Linked?K::Leave:K::Host,Linked?TEXT("Выйти"):TEXT("Сеть")});
+    List.Add({W*.5f-161,53,K::Bag,TEXT("Рюкзак")});
+    List.Add({W*.5f+161,53,K::Map,TEXT("Карта")});
+    List.Add({W*.5f-79,H-49,K::Eat,TEXT("Еда")});
+    List.Add({W*.5f+79,H-49,K::Drink,TEXT("Вода")});
+    if(!Aboard&&GapToTrain()<7)List.Add({W-246,H-199,K::Build,TEXT("Верстак")});
+    if(Aboard)List.Add({W-246,H-199,K::Switch,TEXT("Стрелка")});
+    return List;
+}
+void FRailSession::TouchInput(FRailInput& I)
+{
+    auto* PC=CastChecked<ARailController>(Owner->GetController());
+    FRailLayout L(I.W,I.H,Page);
+    const auto Buttons=TouchButtons(L.W,L.H);
+    FMemory::Memzero(I.Held);
+    auto Tap=[&](int Key){if(PC->Events<64)I.Press[PC->Events++]=Key;};
+    for(int J=0;J<10;J++){
+        float X=0,Y=0;bool Down=false;
+        PC->GetInputTouchState(ETouchIndex::Type(J),X,Y,Down);
+        int& Role=TouchRole[J];
+        if(!Down){Role=0;continue;}
+        FVector2D P(X/L.Scale,Y/L.Scale);
+        if(!Role){
+            Fingers[J]=P;
+            Role=1;
+            const auto* Button=Buttons.FindByPredicate([&](const FButton& B){
+                return FMath::Abs(P.X-B.X)<73&&FMath::Abs(P.Y-B.Y)<39;
+            });
+            if(Button)Tap(Button->Action<0?27:Keys[Button->Action]);
+            else if(Page!=2||Panel||Cut>0){Role=2;Tap(1);}
+            else Role=P.X<330&&P.Y>L.H-470?3:4;
+        }
+        if(Role==2){I.X=X;I.Y=Y;I.Held[1]=1;}
+        if(Page!=2||Panel)continue;
+        if(Role==3){
+            FVector2D D=P-FVector2D(167,L.H-312);
+            I.Held[Keys[0]]=D.Y< -24;
+            I.Held[Keys[1]]=D.Y>24;
+            I.Held[Keys[2]]=D.X< -24;
+            I.Held[Keys[3]]=D.X>24;
+        }
+        if(Role==4){
+            I.DX+=(P.X-Fingers[J].X)*1.32f;
+            I.DY+=(P.Y-Fingers[J].Y)*1.32f;
+        }
+        Fingers[J]=P;
     }
 }

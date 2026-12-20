@@ -1,5 +1,6 @@
 #include "RailSession.h"
 #include "RailMode.h"
+#include "RailOnline.h"
 #include "Components/AudioComponent.h"
 
 namespace {
@@ -22,6 +23,7 @@ FString FRailSession::KeyCap(int K){
 void FRailSession::Menu(int32 Next)
 {
     if((Next==4&&Page!=12)||(Next==9&&Page!=13))ReturnPage=Page;
+    if(Next==16||Next==17)Online()->Choose(URailOnline::Direct,Next==16);
     Page=Next;Row=0;Panel=0;Hover=-1;Remap=Conflict=-1;KeyTab=0;
     if(Page==0||Page==8||Page==9)Refresh();
 }
@@ -156,7 +158,7 @@ void FRailSession::Choose(int Step)
         }else Say(TEXT("Проверь запасы и состояние состава"));
     }else if(Page==8||Page==14){
         if(NewConfirm){NewConfirm=false;if(N)Start(false);else Menu(0);return;}
-        if(Page==8){Editing=Slot;Slot=N;if(FPaths::FileExists(FPlatformMisc::GetEnvironmentVariable(TEXT("LOCALAPPDATA"))/TEXT("DesertRailNative")/FString::Printf(TEXT("run-%d.sav"),N+1))||SlotText[N]!=TEXT("Свободно")){Menu(14);return;}}
+        if(Page==8){Editing=Slot;Slot=N;if(SlotExists(N)||SlotText[N]!=TEXT("Свободно")){Menu(14);return;}}
         else if(!N){Slot=Editing;Menu(8);return;}
         if(Save(Slot)){Menu(2);Say(TEXT("Рейс сохранён"));}else Say(TEXT("Ошибка записи"));
     }else if(Page==9){Slot=N;Start(true);}
@@ -190,13 +192,9 @@ void FRailSession::Input(const FRailInput& I)
     for(int K:I.Press){
         if(!K)break;
         if(Page==16||Page==17){
-            float U=X-L.W/2,V=Y-BaseY;
-            if(K==1&&FMath::Abs(U)<282){
-                if(Page==17&&V>=218&&V<284)Row=0;
-                if(V>=305&&V<371)Row=1;
-                if(V>=469&&V<526){Connect();return;}
-            }
-            NetKey(K);continue;
+            if(K==1)NetClick(X-L.W/2+390,Y-BaseY);
+            else NetKey(K);
+            continue;
         }
         if(Remap>=0){
             if(K==27){Remap=Conflict=-1;return;}
@@ -393,7 +391,13 @@ void FRailSession::Preview(int Frame)
     if(Frame==730){TestKeys();Menu(4);}
     if(Frame==754){Menu(12);}
     if(Frame==778){KeyTab=2;Row=4;}
-    if(Frame==802){Menu(17);}
+    if(Frame==802){
+        Menu(17);
+        if(FParse::Param(FCommandLine::Get(),TEXT("RailOfflineTest"))){
+            NetKey(37);
+            UE_LOG(LogTemp,Display,TEXT("RAIL_EPIC_OFFLINE ok=%d"),int(!Online()->Available()&&!Online()->Busy()&&!Online()->Status.IsEmpty()));
+        }
+    }
     if(Frame==826){Menu(2);Panel=2;}
     if(Frame==850){Menu(5);Row=4;}
     if(Frame==874){Menu(9);}
@@ -444,8 +448,8 @@ void FRailSession::TestKeys()
 {
     namespace Key=RailKey;
     bool OK=true;
-    auto Tap=[&](int Code){
-        FRailInput I{};I.W=1200;I.H=720;I.X=I.Y=-1;I.Press[0]=Code;Input(I);
+    auto Tap=[&](int ButtonCode){
+        FRailInput I{};I.W=1200;I.H=720;I.X=I.Y=-1;I.Press[0]=ButtonCode;Input(I);
     };
     TSet<int> Seen;
     Menu(12);
