@@ -14,7 +14,7 @@ void FRailSession::UpdateEffects(float Dt)
     Swing.X=FMath::Clamp(Swing.X,-20.f,20.f);
     Swing.Y=FMath::Clamp(Swing.Y,-20.f,20.f);
     LastSpeed=V;LastHeading=H;
-    const FVector Stack=OnTrain(Run.Train,4.28f,0,5.27f);
+    const FVector Stack=OnTrain(Run.Train,4.28f,0,Run.Motor?4.77f:5.27f);
     for(int I=Clouds.Num()-1;I>=0;--I){
         auto& C=Clouds[I];
         C.Age+=Dt;
@@ -24,7 +24,7 @@ void FRailSession::UpdateEffects(float Dt)
         C.Velocity.Y+=Dt*.51f;
     }
     ExhaustDelay-=Dt;
-    if(Run.Fuel<=0&&Speed<.1f){ExhaustDelay=0;return;}
+    if(Run.Motor==2||(Run.Fuel<=0&&Speed<.1f)){ExhaustDelay=0;return;}
     while(ExhaustDelay<=0){
         float Age=-ExhaustDelay;
         float Seed=FMath::FRand();

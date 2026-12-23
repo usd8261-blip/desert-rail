@@ -16,7 +16,16 @@ public:
     ERoute Route=Direct;
     FString Status,Address,Failure;
     // Kept across client travel, never advertised as a lobby attribute.
-    FString ActiveCode;
+    FString ActiveCode,PublicId,LastCode,LastRoom,LastIP,JoinTarget,FriendTarget;
+    ERoute LastRoute=Direct;
+    TArray<FString> Friends;
+    int32 Job=0;
+    bool TestReturn=false;
+    FString CachedRoom;
+    int32 CachedSeed=0,Pack[7]={};
+    float Vitals[4]={};
+    FString RoomId(int Index)const;
+    void ProfileSave();
     static constexpr int32 CodeLength=6;
     static bool ValidCode(const FString& Value){
         if(Value.Len()!=CodeLength)return false;

@@ -9,6 +9,6 @@ public class DesertRail : ModuleRules {
             PrivateIncludePaths.Add(System.IO.Path.Combine(EngineDirectory,"Plugins/Online/OnlineSubsystemEOS/Source/OnlineSubsystemEOS/Private"));
             PrivateDefinitions.Add("RAIL_DEVICE=1");
         }
-        PublicDependencyModuleNames.AddRange(new[] {"Core","CoreUObject","Engine","InputCore","Slate","SlateCore","RHI","RenderCore","Sockets","Networking"});
+        PublicDependencyModuleNames.AddRange(new[] {"Core","CoreUObject","Engine","InputCore","Slate","SlateCore","ApplicationCore","RHI","RenderCore","Sockets","Networking"});
     }
 }

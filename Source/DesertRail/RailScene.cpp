@@ -44,6 +44,14 @@ void FRailSession::Model(const FString& Id,FVector At,FRotator R,FVector Scale,i
             if(Paint==2)Swap(C.G,C.B);
             if(Paint==3)C=FColor(162,110,45);
         }
+#if PLATFORM_ANDROID
+        // Mobile uses baked vertex tints instead of extra fragment noise.
+        if(Tag<=-10&&Run.Mud>.001f){
+            const float Splatter=.12f*Wave(V.Pos.X*18+V.Pos.Z*31);
+            const float T=FMath::Clamp(Run.Mud*(.99f-.18f*V.Pos.Z+Splatter),0.f,.85f);
+            C=FColor(uint8(FMath::Lerp(float(C.R),114.f,T)),uint8(FMath::Lerp(float(C.G),77.f,T)),uint8(FMath::Lerp(float(C.B),49.f,T)));
+        }
+#endif
         FVector P=At+Q.RotateVector(V.Pos*Scale);
         FVector N=Q.RotateVector(FVector(V.NX,V.NY,V.NZ)/127);
         if(((Eye-FVector(Origin,0,0)-P)|N)<0)N=-N;
@@ -87,11 +95,11 @@ void FRailSession::TrainModel(float D,FRailCar* Car)
     const int First=Layers[0].P.Num();
     if(!Car)
     {
-        Model(TEXT("engine"),A,R,FVector::OneVector,Run.Paint);
+        Model(Run.Motor==1?TEXT("diesel"):Run.Motor==2?TEXT("electric"):TEXT("engine"),A,R,FVector::OneVector,Run.Paint);
         int Phase=int(FMath::Fmod(D/(.92f*2*PI),1.f)*24)%24;
-        Model(FString::Printf(TEXT("gear%d"),Phase),A,R);
+        if(!Run.Motor)Model(FString::Printf(TEXT("gear%d"),Phase),A,R);
         if(!Run.Cars.Num())Model(TEXT("steps"),A,R);
-        float Power=Speed/24;
+        float Power=Run.Motor?0.f:Speed/24;
         Bodies.Add({First,Layers[0].P.Num(),0,A,R.Quaternion()});
         for(int Sign:{-1,1})for(int I=0;I<5;I++){
             float T=FMath::Fmod(Time*1.8f+I*.2f,1.f);
@@ -219,7 +227,11 @@ void FRailSession::World(FRailFrame& F)
         bool Big=S.Kind>=10;
         int Style=S.Architecture();
         const TCHAR* Prefix=Style>=20?TEXT("cottage"):Big?TEXT("site"):TEXT("house");
-        Model(FString::Printf(TEXT("%s%d"),Prefix,Style>=20?Style-19:Style%10),S.At,FRotator(0,S.At.Y<0?180:0,0));
+        int StartFace=Layers[0].P.Num();
+        if(Run.Ruins.Contains(S.Id))Collapse(S);
+        else Model(FString::Printf(TEXT("%s%d"),Prefix,Style>=20?Style-19:Style%10),S.At,FRotator(0,S.At.Y<0?180:0,0));
+        if(!S.Kind&&S.Id>=0&&!Run.Ruins.Contains(S.Id))
+            Bodies.Add({StartFace,Layers[0].P.Num(),-2-S.Id,S.At,FQuat::Identity});
         if(S.Kind==16){
             for(int Side:{-1,1})for(int I=0;I<19;I++){
                 float T=FMath::Fmod(Time*.14f+I/19.f+(Side>0?.37f:0.f),1.f);
@@ -228,7 +240,7 @@ void FRailSession::World(FRailFrame& F)
                 Model(TEXT("smoke"),S.At+Puff,FRotator(0,360*T,0),FVector(Radius));
             }
         }
-        if(!Big && !S.Kind && Lights<3)F.Houses[Lights++]={S.At.Y,Base(S.At.X),1,0};
+        if(!Big && !S.Kind && !Run.Ruins.Contains(S.Id) && Lights<3)F.Houses[Lights++]={S.At.Y,Base(S.At.X),1,0};
         if(S.Kind!=1&&!Run.Loot.Contains(S.Id)){
             FVector P=S.LootPoint()+FVector(0,0,.08f);
             Model(TEXT("chest"),P);
@@ -265,7 +277,7 @@ void FRailSession::Scene(FRailFrame& F)
     if(Page==5||Page==6){
         Eye={float(Origin)-14.85f,0,5.25f};
         Camera=FRotator(-11,0,0);
-        const float Height[]={.92f,1.82f,1.72f,1.82f,2.1f,2.1f,2.1f,1.52f};
+        const float Height[]={.92f,1.82f,1.72f,1.82f,2.1f,2.1f,2.1f,1.52f,2.1f};
         const float Zoom[]={3.75f,2.43f,4.9f,5.6f};
         float Scale=Page==5?1.f:Zoom[Row]*1.19f;
         Model(FString::Printf(TEXT("%s%d"),Page==5?TEXT("car"):TEXT("prop"),Row),
@@ -307,7 +319,7 @@ void FRailSession::Scene(FRailFrame& F)
     F.Position=L.P.GetData();F.Basis=L.B.GetData();F.Colors=L.C.GetData();F.UV=L.T.GetData();
     F.Eye={Base(Eye.X)*100,Eye.Y*100,Eye.Z*100,Studio?75.f:float(Options[6])};
     F.Look={Camera.Pitch,Camera.Yaw,Speed,Run.Fuel};
-    F.Train={Y,Base(D),FMath::DegreesToRadians(Heading(D)),FMath::Min(.8f,D*.00007f)};
+    F.Train={Y,Base(D),FMath::DegreesToRadians(Heading(D)),Run.Mud};
     float Rain=Ease(Run.Weather,24,31)*(1-Ease(Run.Weather,46,54));
     float Snow=U>1820?.4f+Rain*.6f:0;
     F.Weather={Night(),Snow>0||U<455?0.f:Rain,Snow,U<455?Rain:0};
@@ -315,10 +327,13 @@ void FRailSession::Scene(FRailFrame& F)
     const float Wet=U>=455&&U<=1820&&!Studio&&F.Tunnel.W<.5f?
         Ease(Run.Weather,25,36)*(1-Ease(Run.Weather,52,80)):0.f;
     F.World={0,float(Options[0]),Wet,float(Origin%65536)};
+    const bool Flood=!Studio && Sites.ContainsByPredicate([&](const FRailSite& S){
+        return S.Kind==13 && FMath::Abs(Eye.X-S.At.X)<102 && Eye.Y>-48 && Eye.Y<130;
+    });
     F.Light={Y,Base(D),Has(3)&&Run.Lights?1.f:0.f,Flash*10};
     F.Grading={1,1,1,0};
     F.Story={D,0,float(Run.Stage),Run.Health};
-    bool Bits[]={Page!=2||Panel!=0,Options[1]!=0,Options[2]!=0,Cab&&Aboard&&Page==2&&!Studio,Options[3]!=0,Options[4]!=0,true,Options[5]!=0,true,true,false,Run.Lights&&Run.Battery>0,Lamp,Run.Day%4==0,Aboard,Cab,Inside(),Studio,Eye.Z<0};
+    bool Bits[]={Page!=2||Panel!=0||CrewMenu!=0||Down,Options[1]!=0,Options[2]!=0,Cab&&Aboard&&Page==2&&!Studio,Options[3]!=0,Options[4]!=0,true,Options[5]!=0,true,true,false,Run.Lights&&Run.Battery>0,Lamp,Run.Day%4==0,Aboard,Cab,Inside(),Studio,Eye.Z<0,Flood};
     for(int I=0;I<UE_ARRAY_COUNT(Bits);I++)if(Bits[I])F.Flags|=1u<<I;
     F.Page=Page;F.Panel=Panel;F.Wagons=Run.Cars.Num();
 }

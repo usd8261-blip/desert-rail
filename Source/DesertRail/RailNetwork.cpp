@@ -14,7 +14,8 @@
 void ARailMode::PreLogin(const FString& Options,const FString& Address,const FUniqueNetIdRepl& Id,FString& Reason)
 {
     Super::PreLogin(Options,Address,Id,Reason);
-    if(!URailOnline::ValidCode(JoinCode)||UGameplayStatics::ParseOption(Options,TEXT("RailPin"))!=JoinCode)Reason=TEXT("Invalid session code");
+    if(UGameplayStatics::ParseOption(Options,TEXT("RailVer"))!=TEXT("2"))Reason=TEXT("Version mismatch");
+    else if(!URailOnline::ValidCode(JoinCode)||UGameplayStatics::ParseOption(Options,TEXT("RailPin"))!=JoinCode)Reason=TEXT("Invalid session code");
     else if(GetNumPlayers()>=4)Reason=TEXT("Server full");
 }
 void ARailWorld::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps)const
@@ -25,6 +26,12 @@ void ARailWorld::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifeti
 void ARailEngine::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps)const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ARailEngine,CrewNick);
+    DOREPLIFETIME(ARailEngine,CrewId);
+    DOREPLIFETIME(ARailEngine,Profession);
+    DOREPLIFETIME(ARailEngine,Seat);
+    DOREPLIFETIME(ARailEngine,Unconscious);
+    DOREPLIFETIME(ARailEngine,Walking);
     DOREPLIFETIME(ARailEngine,CrewPos);
     DOREPLIFETIME(ARailEngine,CrewYaw);
     DOREPLIFETIME(ARailEngine,InCab);
@@ -32,14 +39,25 @@ void ARailEngine::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
 void ARailEngine::ReportPose_Implementation(FVector P,float Yaw,bool Cab)
 {
     if(!P.ContainsNaN()&&FMath::IsFinite(Yaw)&&P.GetAbsMax()<1.e7f){
+        Walking=!Cab&&!Unconscious&&FVector::Dist2D(CrewPos,P)>.035f;
         CrewPos=P;CrewYaw=Yaw;InCab=Cab;
     }
 }
 void ARailEngine::RequestAction_Implementation(int Kind,int Id)
 {
     auto* Host=Cast<ARailEngine>(UGameplayStatics::GetPlayerPawn(this,0));
-    if(!Host||!Host->Core)return;
+    if(!Host||!Host->Core||Unconscious)return;
     auto& S=*Host->Core;
+    if(Kind==2){
+        if(!S.Run.Cars.IsValidIndex(Id)||S.Run.Cars[Id].Kind!=8||InCab)return;
+        FVector P=S.LocalTrain(CrewPos,S.Centre(Id));
+        if(FMath::Abs(P.Y)>2||FMath::Abs(P.X)>4.8f||FMath::Abs(P.Z-S.Deck)>.4f)return;
+        for(TActorIterator<ARailEngine> It(GetWorld());It;++It)if(It->Unconscious){
+            It->Unconscious=false;
+            It->FirstAid(Profession==1?100:60,Id);
+            Relay(0,0,TEXT("Товарищ вернулся в строй"),FVector::ZeroVector);return;
+        }
+    }
     if(Kind==0){
         for(auto& Site:S.Sites)if(Site.Id==Id&&!S.Run.Loot.Contains(Id)&&FVector::Dist(CrewPos,Site.LootPoint())<4){
             S.Run.Loot.Add(Id);ReceiveItem(0,Id);return;
@@ -63,8 +81,10 @@ void FRailSession::Disconnect()
 void FRailSession::Travel(const FString& Address)
 {
     Online()->ActiveCode=Code;
+    Online()->LastCode=Code;Online()->LastIP=HostIP;Online()->LastRoute=Online()->Route;
+    Online()->LastRoom=Online()->RoomId(Online()->Selected);
     Online()->Travelling=true;
-    CastChecked<APlayerController>(Owner->GetController())->ClientTravel(Address+TEXT("?RailPin=")+Code,TRAVEL_Absolute);
+    CastChecked<APlayerController>(Owner->GetController())->ClientTravel(Address+TEXT("?RailVer=2?RailPin=")+Code,TRAVEL_Absolute);
     Say(TEXT("Подключение…"),6);
 }
 void FRailSession::Connect()
@@ -181,9 +201,13 @@ void FRailSession::Network(float Dt,const FRailInput& I)
         Travel(Net->Address);Net->Address.Reset();
     }
     if(!Linked&&!Guest)return;
+    if(!HasProfile){
+        HasProfile=true;
+        Owner->Identify(Net->Nick,Net->PublicId,Net->Job);
+    }
     auto* State=World->GetGameState<ARailWorld>();
     if(!State)return;
-    bool Talk=I.Focus&&I.Held[Keys[RailKey::Voice]]&&Page==2&&!Panel&&!Sandbox;
+    bool Talk=!CrewMenu&&!Down&&I.Focus&&I.Held[Keys[RailKey::Voice]]&&Page==2&&!Panel&&!Sandbox;
     if(Talk!=Speaking){
         Speaking=Talk;
         CastChecked<APlayerController>(Owner->GetController())->ToggleSpeaking(Talk);
@@ -206,12 +230,18 @@ void FRailSession::Network(float Dt,const FRailInput& I)
     FRailRun Copy;Copy.Serialize(Data);
     int N=0;float V=0;Data<<V<<N;
     if(Data.IsError()||N<0||N>100||Data.TotalSize()-Data.Tell()!=12*N)return;
+    const FString Room=FString::FromInt(Net->LastRoute)+TEXT("/")+Net->LastRoom+TEXT("/")+Net->LastIP+TEXT("/")+Net->LastCode;
     if(Linked){
         FMemory::Memcpy(Copy.Stock,Run.Stock,sizeof(Run.Stock));
         Copy.Health=Run.Health;Copy.Food=Run.Food;Copy.Water=Run.Water;Copy.Charge=Run.Charge;
     }else{
         Menu(2);Linked=true;Aboard=true;
         Copy.Health=Copy.Food=Copy.Water=100;
+        if(Net->CachedRoom==Room&&Net->CachedSeed==Copy.Seed){
+            FMemory::Memcpy(Copy.Stock,Net->Pack,sizeof(Copy.Stock));
+            Copy.Health=Net->Vitals[0];Copy.Food=Net->Vitals[1];Copy.Water=Net->Vitals[2];Copy.Charge=Net->Vitals[3];
+            if(Sandbox)UE_LOG(LogTemp,Display,TEXT("CREW_TEST returned inventory=%d"),Copy.Stock[2]);
+        }
         UE_LOG(LogTemp,Display,TEXT("NATIVE_CREW joined"));
     }
     Enemies.Reset();
@@ -225,6 +255,12 @@ void FRailSession::Network(float Dt,const FRailInput& I)
         if(Copy.Cars[CarIndex].Kind==Run.Cars[CarIndex].Kind)Copy.Cars[CarIndex].VisualId=Run.Cars[CarIndex].VisualId;
     for(auto& Parked:Copy.Park)for(const auto& Old:Run.Park)
         if(Old.Parked==Parked.Parked&&Old.Kind==Parked.Kind)Parked.VisualId=Old.VisualId;
+    if(Linked&&Run.Seed==Copy.Seed)for(int Id:Copy.Ruins)if(!Run.Ruins.Contains(Id)){
+        Fell.Add(Id,Time);Marks.RemoveAll([Id](const FMark& M){return M.Id==-2-Id;});
+    }
+    Net->CachedRoom=Room;Net->CachedSeed=Copy.Seed;
+    FMemory::Memcpy(Net->Pack,Copy.Stock,sizeof(Net->Pack));
+    Net->Vitals[0]=Copy.Health;Net->Vitals[1]=Copy.Food;Net->Vitals[2]=Copy.Water;Net->Vitals[3]=Copy.Charge;
     Run=MoveTemp(Copy);Speed=V;
     if(Aboard)Player={Run.Train,Rail(Run.Train),Deck};
 }
@@ -232,9 +268,11 @@ void FRailSession::Peers()
 {
     if(!Linked)return;
     for(TActorIterator<ARailEngine> It(Owner->GetWorld());It;++It){
-        if(*It==Owner||It->InCab)continue;
-        FVector P=It->CrewPos;
-        if(FVector::DistSquared(P,Eye)>40000)continue;
-        Model(TEXT("traveler"),P,FRotator(0,It->CrewYaw,0));
+        if(*It==Owner||It->Seat<0)continue;
+        FVector P=It->InCab?OnTrain(Run.Train,-3.52f-(It->Seat/2)*1.24f,It->Seat%2?-.96f:.42f,Deck):It->CrewPos;
+        if(FVector::DistSquared(P,It->SmoothPos)>9||It->InCab)It->SmoothPos=P;
+        else It->SmoothPos=FMath::VInterpTo(It->SmoothPos,P,Owner->GetWorld()->DeltaTimeSeconds,17);
+        if(FVector::DistSquared(P,Eye)>40000||FVector::DistSquared(Eye,It->SmoothPos+FVector(0,0,1.56f))<.19f)continue;
+        Figure(*It,It->SmoothPos);
     }
 }

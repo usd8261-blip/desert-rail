@@ -133,6 +133,8 @@ public:
             for(int32 S=0;S<4;First=End[S++])
             {
                 if(End[S]<=First || !Materials[S]) continue;
+                // Water samples the planar capture. Never feed that surface back into it.
+                if(S==1 && Views[I]->bIsSceneCapture && Views[I]->ViewMatrices.GetViewOrigin().Z<12048.f)continue;
                 auto& Batch=Collector.AllocateMesh();
                 Batch.VertexFactory=&Factory;
                 Batch.MaterialRenderProxy=Materials[S]->GetRenderProxy();

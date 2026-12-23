@@ -420,7 +420,20 @@ local(0,37,0,0,station)
 save('site1',11)
 
 function flooded(){
-  paint(0,44,.48,64,53,0x497e7f,3)
+  // A level centre for the reflection and a shallow irregular rim that
+  // intersects the terrain. The outer ring sits below the ground plane.
+  function bank(j,r,z){
+    const t=j*2*Math.PI/128
+    const radius=r*(1+.041*Math.sin(5*t)+.032*Math.sin(8*t+.75)+.013*Math.cos(17*t))
+    const project=a=>Math.sign(a)*Math.pow(Math.abs(a),.7)
+    return [30*radius*project(Math.cos(t)),44+34*radius*project(Math.sin(t)),z]
+  }
+  for(let j=0;j<128;j++){
+    const p=(r,z)=>bank(j,r,z),q=(r,z)=>bank(j+1,r,z)
+    face(0x497e7f,[[0,44,.48],p(.88,.48),q(.88,.48)],3)
+    face(0x497e7f,[p(.88,.48),p(.95,.31),q(.95,.31),q(.88,.48)],3)
+    face(0x497e7f,[p(.95,.31),p(1,-.04),q(1,-.04),q(.95,.31)],3)
+  }
   for(const s of sides)for(let i=0;i<3;i++){
     const y=26+i*18,x=s*(9+i*2)
     local(x,y,0,s===1?-1:1,()=>{

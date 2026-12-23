@@ -4,7 +4,7 @@
 struct FRailInput
 {
     int32 W,H,X,Y;
-    float DX,DY,Dt;
+    float DX,DY,Dt,StickX,StickY;
     uint32 Focus;
     uint8 Held[256], Press[64];
 };

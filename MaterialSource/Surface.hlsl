@@ -5,14 +5,23 @@ if(k==7.)return float4(Texture2DSampleLevel(Portrait,PortraitSampler,Pigment.rg,
 float2 uv=abs(k)>=10.?float2((Tags.x-k)*256.,Tags.y):P.xy+P.z*.7;
 float3 color=Pigment.rgb;
 float r=.64;
-float f=RAIL_noise(uv*1.6);
+float4 grain=Texture2DSample(Relief,ReliefSampler,uv*.45);
+float f=grain.a;
+float detail=abs(k)==11.?grain.g:abs(k)==12.?grain.b:grain.r;
 if(k==-1.||k==-2.){
-    float zone=frac((P.x+Geo.x)/2280.)*2280.;
-    color=zone<455.?color:zone<885.?float3(.34,.44,.21):zone<1370.?float3(.74,.37,.18):zone<1820.?float3(.33,.37,.19):float3(.89,.93,.97);
-    r=lerp(.88,.16,Features.y*f);
-}else if(abs(k)==11.)f=.5+.36*sin(uv.y*68.+f*4.);
-else if(abs(k)==10.||abs(k)==13.||abs(k)==14.)r=.36;
-color*=.87+.22*f;
+    float2 groundUV=uv+float2(Geo.z,0.);
+    float patch=Texture2DSample(Relief,ReliefSampler,float2(dot(groundUV,float2(.013,.009)),dot(groundUV,float2(-.009,.013)))).a;
+    f=Texture2DSample(Relief,ReliefSampler,groundUV*.087+patch*.055).a;
+    detail=Texture2DSample(Relief,ReliefSampler,groundUV*.63).a;
+    float zone=frac((P.x+Geo.x+12.*(patch-.5))/2280.)*2280.;
+    color=lerp(color,float3(.34,.44,.21),smoothstep(415.,493.,zone));
+    color=lerp(color,float3(.74,.37,.18),smoothstep(869.,955.,zone));
+    color=lerp(color,float3(.33,.37,.19),smoothstep(1330.,1406.,zone));
+    color=lerp(color,float3(.89,.93,.97),smoothstep(1785.,1860.,zone));
+    color*=1.+(patch-.5)*float3(.34,.39,.45);
+    r=lerp(.88,.24,saturate(Features.y*smoothstep(.35,.76,patch)));
+}else if(abs(k)==10.||abs(k)==13.||abs(k)==14.)r=.39-.28*(detail-.5);
+color=saturate(color*(1.+.32*(f-.5)+Features.x*.58*(detail-.5)));
 return float4(color*color,r);
 #else
 float3 world=GetWorldPosition(Parameters).yzx*.01;
@@ -51,7 +60,10 @@ if(terrain){
     float sand=(1.-smoothstep(.2,.8,-kind-1.+.46*(1.-n.y)))*saturate(1.-trees-canyon-marsh-snow);
     raw=lerp(raw,float3(.34,.44,.21)+broad*.19,trees);
     raw=lerp(raw,float3(.74,.37,.18),canyon);
-    float pool=marsh*smoothstep(.04,.21,broad)*step(6.5,abs(world.x))*step(world.y,.04);
+    // Leave a band of damp soil instead of disconnected glossy marsh pools
+    // around the flooded street. Local route coordinates repeat at 2280 m.
+    float bank=(1.-smoothstep(34.,50.,abs(world.z-1696.)))*smoothstep(2.,9.,world.x)*(1.-smoothstep(79.,94.,world.x));
+    float pool=marsh*smoothstep(.04,.21,broad)*step(6.5,abs(world.x))*step(world.y,.04)*(1.-bank);
     raw=lerp(raw,float3(.33,.37,.19),marsh);
     raw=lerp(raw,float3(.13,.25,.24),pool);
     raw=lerp(raw,lerp(float3(.29,.32,.35),float3(.91,.94,.98),smoothstep(.39,.75,n.y+grit*.09)),snow);
@@ -61,7 +73,8 @@ if(terrain){
     float stripe=sin(phase)+.27*sin(2.*phase);
     textureScale+=lerp(.091*layers,.045*stripe*fine,sand)+.16*(RAIL_noise(p*1.62)-.5)-gravel*.27;
     raw=lerp(raw,float3(.9,.71,.44),sand*smoothstep(0.,.46,broad)*.43);
-    pool=max(pool,RAIL_pool(world.xz,Features.y)*smoothstep(.98,1.,n.y));
+    raw=lerp(raw,float3(.245,.224,.151)*(.91+.3*broad),bank*.63);
+    pool=max(pool,RAIL_pool(world.xz,Features.y)*smoothstep(.98,1.,n.y)*(1.-bank));
     roughness=lerp(.9,.055,pool);
     raw*=1.-.39*pool;
 } else if(detailed && fine>0.) {
@@ -106,10 +119,18 @@ if(terrain){
     roughness+=patina*steel*.36;
 }
 if(train){
-    float dust=Lamps.y*clamp(.35+.46*max(n.y,0.)+.4*broad+.25*grit,0.,.91);
-    raw=lerp(raw,float3(.75,.54,.33),dust);
+    float speckle=RAIL_noise(p*14.)+.42*RAIL_noise(p*51.);
+    float dust=saturate(Lamps.y*(1.55-.28*max(world.y,0.))+.57*(speckle-.75));
+    dust*=smoothstep(0.,.15,Lamps.y);
+    raw=lerp(raw,float3(.26,.148,.073),smoothstep(.52,.92,dust));
+    raw=lerp(raw,float3(.67,.46,.28),dust*.57);
     roughness=lerp(roughness,.9,dust);
 }
+float4 profile=Texture2DSample(Relief,ReliefSampler,p*.45);
+float relief=(terrain?profile.a:materialId==-11.?profile.g:materialId==-12.?profile.b:profile.r)-.5;
+if(terrain)textureScale+=.23*(Texture2DSample(Relief,ReliefSampler,p*.073+broad*.05).a-.5);
+textureScale+=fine*relief*.68;
+roughness-=fine*relief*.27;
 float wet=Climate.x*saturate(n.y)*smoothstep(-.3,.22,broad);
 raw*=1.-.21*wet;
 roughness=lerp(roughness,min(roughness,.17),wet);

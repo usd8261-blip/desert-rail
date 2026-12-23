@@ -97,7 +97,7 @@ function gauge(x,y,z,r,a){
   }
   beam([x-.043,y,z],[x-.043,y+.64*r*cos(a),z+.64*r*sin(a)],.015,red)
 }
-function locomotive(){
+function locomotive(type=0){
   frame(-4.05,3.7)
   box(1.85,0,1.04,8.1,2.4,.51,black)
   box(1.85,0,1.55,8.1,2.25,.25,iron)
@@ -105,6 +105,42 @@ function locomotive(){
   face(0,[[-2.94,.493,2.9],[-2.94,.953,2.9],[-2.94,.953,3.205],[-2.94,.493,3.205]],7)
   stairs(-4.18)
   couplers(-5.96)
+  if(type){
+    const livery=type===1?0xae482b:0x235274
+    hull(1.63,0,1.78,7.63,2.24,2.32,livery)
+    box(1.63,0,4.1,7.71,2.37,.17,iron)
+    for(const s of sides){
+      box(1.8,s*1.72,1.79,7.91,1.06,.12,iron)
+      box(1.59,s*1.14,2.21,7.62,.054,.21,cream)
+      for(let i=0;i<5;i++){
+        const x=-1.38+1.48*i
+        box(x,s*1.15,2.58,1.32,.08,1.22,coal)
+        for(let j=0;j<10;j++)box(x,s*1.22,2.61+.118*j,1.26,.096,.043,steel)
+        round(x,s*2.08,1.91,.039,1.13,nickel,8)
+      }
+      tube('x',-2.17,s*2.08,3.04,7.82,.044,nickel,8)
+      lamp(5.47,s*.78,3.54,.21)
+      bogie(s*3.59)
+    }
+    box(5.59,0,1.12,.41,4.13,.65,wheel)
+    couplers(5.93)
+    for(let i=0;i<12;i++)box(5.5,0,2.04+.103*i,.12,1.8,.051,steel)
+    if(type===1){
+      for(const x of [-.7,1.03,2.76]){
+        round(x,0,4.27,.71,.13,black,20)
+        for(let i=-5;i<=5;i++)box(x+.115*i,0,4.41,.054,1.3,.04,nickel)
+      }
+      round(4.28,0,4.26,.29,.51,black,16)
+    }else{
+      for(const s of sides){
+        for(const x of [-1,1,3,4])for(let i=0;i<6;i++)round(x,s*.78,4.28+i*.069,.17-i*.009,.066,copper)
+        beam([-.7,s*.52,4.28],[1.3,s*.52,4.96],.12,wheel)
+        beam([1.3,s*.52,4.96],[.08,s*.52,5.55],.092,wheel)
+        beam([3.81,s*.52,4.28],[1.3,s*.52,4.96],.12,wheel)
+      }
+      box(.08,0,5.51,.21,3.03,.095,steel)
+    }
+  }else{
   // Smokebox, tapered brass bands, fluted chimney and domes.
   tube('x',-2.18,0,2.94,6.03,1.175,green,32,1.175,-3)
   tube('x',3.84,0,2.94,1.46,1.19,coal,32)
@@ -152,6 +188,9 @@ function locomotive(){
     tube('x',-2.1,s*1.53,2.53,5.4,.098,copper,10)
     beam([3.3,s*1.53,2.53],[4.29,s*1.53,1.42],.18,copper)
     for(let i=0;i<6;i++)tube('x',-1.89+i*.96,s*1.53,2.53,.08,.134,steel,10)
+    }
+  }
+  for(const s of sides){
     // Cab sides and paired open doorways.
     for(const x of [-5.47,-2.8]){
       const w=x<-5?.68:1.04
@@ -190,6 +229,8 @@ function locomotive(){
 }
 locomotive()
 save('engine')
+locomotive(1);save('diesel')
+locomotive(2);save('electric')
 
 function runningGear(phase){
   for(const s of sides){
@@ -242,8 +283,8 @@ function bogie(x){
 function wagon(kind,closed){
   frame(0,9.6)
   stairs(0)
-  const enclosed=[2,4,5,6,7].includes(kind),glass=kind===6
-  const body=[green,green,0x356572,green,0x275958,0x315e53,green,0x344e59][kind]
+  const enclosed=[2,4,5,6,7,8].includes(kind),glass=kind===6
+  const body=[green,green,0x356572,green,0x275958,0x315e53,green,0x344e59,0xd7daca][kind]
   for(const s of sides){
     bogie(s*3.12)
     couplers(s*4.86)
@@ -299,6 +340,15 @@ function wagon(kind,closed){
         round(a,b,3.31,.37,.09,red)
         tube('x',a-.153,b,2.43,.29,.765,red,18)
       }
+      if(kind===8){
+        box(a,s*2.25,1.61,.26,.055,.83,red)
+        box(a,s*2.26,1.89,.83,.056,.26,red)
+        box(a,b,1.86,2.54,1.14,.24,steel)
+        box(a,b,2.1,2.51,1.08,.16,white)
+        box(a+.91,b,2.26,.52,.86,.14,cream)
+        round(a-1.11,b,1.53,.036,2.01,steel)
+        box(a-1.11,b,3.09,.21,.23,.39,0x75b4b1)
+      }
       if(kind===4){
         box(a,b,deck,2.93,1.09,.49,wood)
         box(a,b,2.02,2.8,1.045,.21,cream,-12)
@@ -353,9 +403,9 @@ round(0,0,-.94,.131,.21,0xffcb82,16,.16,17)
 round(0,0,-.965,.15,.035,brass)
 for(const s of sides)for(const d of sides)beam([s*.102,d*.102,-.96],[s*.128,d*.128,-.72],.015,iron)
 save('pendant')
-for(let i=0;i<8;i++){
+for(let i=0;i<9;i++){
   wagon(i,false);save('car'+i)
-  if(i===4||i===5){wagon(i,true);save('closed'+i)}
+  if(i===4||i===5||i===8){wagon(i,true);save('closed'+i)}
 }
 for(const j of [0,1]){
   box(0,0,1.31,1,1.88,.22,iron)

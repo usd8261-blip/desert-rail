@@ -8,7 +8,7 @@ struct FRailCar
     int32 VisualId=0; // Session-only identity, follows shunting and uncoupling.
     float Crop=-1;
     bool Closed=false;
-    bool HasDoors()const{return Kind==4||Kind==5;}
+    bool HasDoors()const{return Kind==4||Kind==5||Kind==8;}
     bool Covered()const{return Kind==2||Kind>=4;}
     int32 Prop=-1;
     FVector Place=FVector(1,1,.4);
@@ -28,7 +28,10 @@ struct FRailRun
     TArray<FRailCar> Cars,Park;
     TSet<int32> Loot,Left,Fixed;
     int32 Storage[3]={};
-    void Serialize(FArchive& Ar);
+    int32 Motor=0,Danger=1,SkyMode=0,DayRate=1;
+    float Mud=0;
+    TSet<int32> Ruins;
+    void Serialize(FArchive& Ar,bool Extended=true);
 };
 struct FRailWalker {FVector At;float Cool=0;};
 struct FRailSite
@@ -80,6 +83,24 @@ private:
     void Disconnect();
     void Supplies(int32 Id);
     void NetKey(int K);
+    int CrewMenu=0;
+    bool HasProfile=false,Down=false,Russian=true;
+    FString Draft,SocialNote;
+    struct FLine { FString Text; float Until; };
+    TArray<FLine> Log;
+    struct FPin { FString Name; FVector At; float Until; int Car; };
+    TMap<FString,FPin> Pins;
+    TMap<int32,int32> Damage;
+    TMap<int32,float> Fell;
+    void Collapse(const FRailSite& S);
+    void HitHouse(int Id,FVector HitAt);
+    void Figure(ARailEngine* Peer,FVector At);
+    void CrewInputAction(int Button);
+    bool CrewInput(const FRailInput& I);
+    struct FCrewButton {FBox2D Rect; FString Caption; int Id;};
+    TArray<FCrewButton> CrewButtons(float W,float H)const;
+    void Ping();
+    void ChatLine(const FString& Value);
     bool Sandbox;
     FRailRun Run;
     TMap<FString,TArray<FRailVertex>> Models;
@@ -108,7 +129,18 @@ private:
     bool Save(int32 Index);
     bool SlotExists(int Index)const;
     void TouchInput(FRailInput& I);
-    struct FButton {float X,Y;int Action;const TCHAR* Caption;};
+    bool TouchUI=false;
+    struct FButton {
+        float X,Y;int Action;const TCHAR* Caption;float Radius=0;
+        bool Hit(FVector2D P)const{
+            P-=FVector2D(X,Y);
+            return Radius>0?P.SizeSquared()<=FMath::Square(Radius+5):FMath::Abs(P.X)<=54&&FMath::Abs(P.Y)<=34;
+        }
+    };
+    FVector2D StickBase=FVector2D::ZeroVector,StickCap=FVector2D::ZeroVector;
+    int StickFinger=-1;
+    uint64 TouchPressed=0;
+    void TouchFrame(FRailInput& I,int32& Count,const FVector2D* Points);
     TArray<FButton> TouchButtons(float W,float H)const;
     FVector2D Fingers[10]={};
     int TouchRole[10]={};

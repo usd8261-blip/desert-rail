@@ -249,15 +249,22 @@ void ARailEngine::Present(const FRailFrame& F,ARailHUD* Hud)
     Param(TEXT("LocalFX"),Flash,Mist,F.Has(16)||Tunnel||Studio);
     Param(TEXT("Grade"),F.Has(9),F.Has(10),F.Story.Y);
     Param(TEXT("Grading"),F.Grading.X,F.Grading.Y,F.Grading.Z);
-    if(!Studio&&F.Has(4)&&F.World.Z>.01f&&Eye.Z>0&&Eye.Z<3200&&!Tunnel){
+    // The village sits 48 cm above the terrain used by the rain puddles.
+    const bool Flood=F.Has(19) && !PLATFORM_ANDROID;
+    // Do not sample a raised mirror for rain puddles at track level.
+    if(Flood)Materials.Last()->SetVectorParameterValue(TEXT("Features"),FLinearColor(F.Has(2),0,F.Has(4),1));
+    const float WaterZ=Flood?48.f:0.f;
+    const bool Capture=!Studio&&F.Has(4)&&(Flood||F.World.Z>.01f)&&Eye.Z>WaterZ&&Eye.Z<3200&&!Tunnel;
+    Param(TEXT("Flood"),Capture&&Flood,0,0);
+    if(Capture){
         if(!WetCamera->TextureTarget){
             auto* Tex=NewObject<UTextureRenderTarget2D>(this);
-            Tex->InitCustomFormat(512,288,PF_FloatRGBA,true);
+            Tex->InitCustomFormat(768,432,PF_FloatRGBA,true);
             WetCamera->TextureTarget=Tex;
             Materials.Last()->SetTextureParameterValue(TEXT("WetView"),Tex);
+            Materials[1]->SetTextureParameterValue(TEXT("FloodView"),Tex);
         }
-        // Mirror the eye around track height. Project explicitly to support arbitrary aspect ratios.
-        V Ref(Eye.X,Eye.Y,-Eye.Z);
+        V Ref(Eye.X,Eye.Y,2*WaterZ-Eye.Z);
         FRotator Rot(-Look.Pitch,Look.Yaw,0);
         const float Tan=FMath::Tan(FMath::DegreesToRadians(F.Eye.W*.5f));
         const auto& Input=CastChecked<ARailController>(Controller)->State;
@@ -265,7 +272,11 @@ void ARailEngine::Present(const FRailFrame& F,ARailHUD* Hud)
         const float Span=Tan*1.065f*FMath::Max(1.f,(16.f/9)/Aspect);
         WetCamera->FOVAngle=FMath::RadiansToDegrees(2*FMath::Atan(Span));
         WetCamera->SetRelativeLocationAndRotation(Ref,Rot);
-        auto Axis=[&](FName Name,V A){Materials.Last()->SetVectorParameterValue(Name,FLinearColor(A.X,A.Y,A.Z));};
+        auto Axis=[&](FName Name,V A){
+            const FLinearColor Value(A.X,A.Y,A.Z);
+            Materials.Last()->SetVectorParameterValue(Name,Value);
+            Materials[1]->SetVectorParameterValue(Name,Value);
+        };
         Axis(TEXT("ReflectEye"),Ref*.01f+V(0,0,120));
         Axis(TEXT("ReflectFront"),Rot.Vector());
         Axis(TEXT("ReflectRight"),Rot.RotateVector(V::RightVector)/Span);
@@ -324,12 +335,78 @@ void ARailEngine::Present(const FRailFrame& F,ARailHUD* Hud)
 
 void ARailEngine::Check(FRailInput& I)
 {
-    I.Focus=1; I.Dt=1.f/30;
+    I.Focus=1; I.Dt=1.f/30;I.X=I.Y=-1;
     auto* P=CastChecked<ARailController>(Controller);
     auto Tap=[P](FKey K){
         P->InputKey(K,IE_Pressed,1,false);
         P->InputKey(K,IE_Released,0,false);
     };
+    if(Core->TouchUI&&FParse::Param(FCommandLine::Get(),TEXT("RailTouchTest"))){
+        auto& S=*Core;
+        if(Frames==2){S.Menu(2);S.Run.Clock=32;S.Run.Train=80;S.Run.Weather=4;}
+        if(Frames==36){S.Aboard=false;S.Player={76,4,0};S.Yaw=-90;S.Pitch=0;S.Speed=0;}
+        FRailLayout L(I.W,I.H,S.Page);
+        FVector2D Points[10];for(auto& Q:Points)Q={-1,-1};
+        if(Frames>=4&&Frames<30)Points[0]=FVector2D(184,L.H-174-FMath::Min(75,4*(Frames-4)))*L.Scale;
+        if(Frames>=63&&Frames<96){
+            Points[1]=FVector2D(184+FMath::Min(48,4*(Frames-63)),L.H-174-FMath::Min(44,4*(Frames-63)))*L.Scale;
+            Points[2]=FVector2D(L.W-165+.8f*(Frames-63),L.H-181)*L.Scale;
+        }
+        S.TouchFrame(I,P->Events,Points);
+        if(Frames==27||Frames==52||Frames==86||Frames==110)
+            UE_LOG(LogTemp,Display,TEXT("TOUCH_TEST %dx%d frame=%d stick=%.2f,%.2f dx=%.2f ammo=%d"),I.W,I.H,Frames,I.StickX,I.StickY,I.DX,S.Run.Stock[5]);
+        if(Frames==116)S.Quit=true;
+        return;
+    }
+    if(FParse::Param(FCommandLine::Get(),TEXT("RailCrewTest"))){
+        auto& S=*Core;
+        if(Frames==70&&FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))){
+            S.Run.Cars.Reset();S.Run.Stock[2]=S.Run.Stock[3]=30;
+            S.CrewMenu=0;
+            S.Menu(5);S.Row=8;S.Choose(1);
+            S.CrewInputAction(14);S.CrewInputAction(14);
+            S.Run.Clock=32;
+            S.CrewInputAction(11);
+            S.Run.Mud=.54f;
+            for(int J=0;J<5;J++)S.HitHouse(0,S.Sites[0].At);
+            FRailRun Copy;
+            bool Saved=S.Save(4)&&S.Load(4,Copy)&&Copy.Motor==2&&Copy.Ruins.Contains(0)&&Copy.Cars.Num()&&Copy.Cars[0].Kind==8;
+            UE_LOG(LogTemp,Display,TEXT("CREW_TEST save=%d models=%d"),int(Saved),int(S.Models.Contains(TEXT("electric"))&&S.Models.Contains(TEXT("diesel"))&&S.Models.Contains(TEXT("car8"))));
+        }
+        if(S.Linked&&!S.Guest){
+            if(Frames==107)Tap(EKeys::F2);
+            if(Frames==139)Tap(EKeys::Escape);
+            if(Frames==150){
+                S.Aboard=false;S.Player=S.OnTrain(S.Run.Train,-5.7f,6.f,0);S.Yaw=-90;S.Pitch=0;
+            }
+            if(Frames>=150&&S.Log.Num()&&S.Log.Last().Text.Contains(TEXT("медвагоне"))){
+                S.Player=S.OnTrain(S.Centre(0),0,0,S.Deck);
+                if(Frames%10==0)S.Interact(true);
+            }
+        }
+        if(S.Online()->TestReturn){
+            if(Frames==70&&!S.Guest&&S.Page==0)S.CrewInputAction(6);
+            return;
+        }
+        if(S.Linked&&S.Guest){
+            if(Frames==163&&FParse::Param(FCommandLine::Get(),TEXT("RailReturnTest")))S.Run.Stock[2]=47;
+            if(Frames==174&&FParse::Param(FCommandLine::Get(),TEXT("RailReturnTest"))){
+                S.Online()->TestReturn=true;S.Disconnect();return;
+            }
+            if(Frames==25){
+                S.CrewInputAction(13);
+                S.Aboard=false;S.Player=S.OnTrain(S.Run.Train,-5.7f,3.8f,0);S.Yaw=90;S.Pitch=0;
+                UE_LOG(LogTemp,Display,TEXT("CREW_TEST sync motor=%d med=%d ruins=%d"),S.Run.Motor,int(S.Has(8)),S.Run.Ruins.Num());
+            }
+            if(Frames==35)Tap(EKeys::Enter);
+            if(Frames==38){Tap(EKeys::F);Tap(EKeys::B);Tap(EKeys::Enter);}
+            if(Frames==55)Tap(EKeys::F3);
+            if(Frames==70)Tap(EKeys::One);
+            if(Frames==90)Signal(2,-1,TEXT(""),S.Player);
+            if(Frames==116)S.Run.Health=0;
+            if(Frames==160)UE_LOG(LogTemp,Display,TEXT("CREW_TEST final hp=%d down=%d car=%d"),int(S.Run.Health),int(S.Down),S.CarAt());
+        }
+    }
     if(FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))){
         if(Frames==32||Frames==65)Tap(EKeys::Enter);
         if(Frames==85)Tap(EKeys::F6);
@@ -390,7 +467,7 @@ void ARailEngine::Tick(float Dt)
     if(!CheckRun)Core->TouchInput(I);
 #endif
     ++Frames;
-    if(CheckRun){Check(I);if(!FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))&&!FParse::Param(FCommandLine::Get(),TEXT("RailNetGuest")))Core->Preview(Frames);}
+    if(CheckRun){Check(I);if(!Core->TouchUI&&!FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))&&!FParse::Param(FCommandLine::Get(),TEXT("RailNetGuest")))Core->Preview(Frames);}
     FRailFrame F{};
     bool Running=Core->Tick(I,F);
     FMemory::Memzero(I.Press);PC->Events=0;
@@ -413,6 +490,8 @@ void ARailEngine::Tick(float Dt)
         int Limit=FParse::Param(FCommandLine::Get(),TEXT("RailNetHost"))?1800:1330;
         if(FParse::Param(FCommandLine::Get(),TEXT("RailPairTest")))Limit=6300;
         if(FParse::Param(FCommandLine::Get(),TEXT("RailNetGuest"))&&Core->Linked)Limit=180;
+        if(FParse::Param(FCommandLine::Get(),TEXT("RailCrewTest"))&&FParse::Param(FCommandLine::Get(),TEXT("RailNetHost")))Limit=2150;
+        if(FParse::Param(FCommandLine::Get(),TEXT("RailReturnTest"))&&FParse::Param(FCommandLine::Get(),TEXT("RailNetHost")))Limit=2850;
         if(Frames==Limit) UKismetSystemLibrary::QuitGame(this,PC,EQuitPreference::Quit,false);
     }
 }
@@ -421,55 +500,89 @@ TArray<FRailSession::FButton> FRailSession::TouchButtons(float W,float H)const
 {
     namespace K=RailKey;
     TArray<FButton> List;
-    if(Page==1)return List;
-    if(Page!=0)List.Add({W*.5f,53,-1,TEXT("Назад")});
-    if(Page!=2||Panel||Cut>0)return List;
-    List.Add({W-91,H-288,K::Use,TEXT("Действие")});
-    List.Add({W-246,H-288,Aboard?K::View:K::Jump,Aboard?TEXT("Камера"):TEXT("Прыжок")});
-    List.Add({W-91,H-377,Aboard?K::Horn:K::Shoot,Aboard?TEXT("Гудок"):TEXT("Огонь")});
-    List.Add({W-246,H-377,Aboard?K::Reverse:K::Torch,Aboard?TEXT("Реверс"):TEXT("Фонарь")});
-    List.Add({W*.5f+322,53,Linked?K::Leave:K::Host,Linked?TEXT("Выйти"):TEXT("Сеть")});
-    List.Add({W*.5f-161,53,K::Bag,TEXT("Рюкзак")});
-    List.Add({W*.5f+161,53,K::Map,TEXT("Карта")});
-    List.Add({W*.5f-79,H-49,K::Eat,TEXT("Еда")});
-    List.Add({W*.5f+79,H-49,K::Drink,TEXT("Вода")});
-    if(!Aboard&&GapToTrain()<7)List.Add({W-246,H-199,K::Build,TEXT("Верстак")});
-    if(Aboard)List.Add({W-246,H-199,K::Switch,TEXT("Стрелка")});
+    if(Page==1||CrewMenu||Down)return List;
+    const float Mid=W*.5f;
+    if(Page!=2||Panel||Cut>0){
+        if(Page!=0)List.Add({Mid,45,-1,TEXT("Назад")});
+        return List;
+    }
+    List.Add({Mid-232,55,-1,TEXT("Меню")});
+    List.Add({Mid-116,55,K::Bag,TEXT("Рюкзак")});
+    List.Add({Mid,55,K::Map,TEXT("Карта")});
+    List.Add({Mid+116,55,K::Crew,TEXT("Экипаж")});
+    List.Add({Mid+232,55,Linked?K::Leave:K::Host,Linked?TEXT("Выйти"):TEXT("Сеть")});
+    List.Add({Mid-59,H-67,K::Eat,TEXT("Еда")});
+    List.Add({Mid+59,H-67,K::Drink,TEXT("Вода")});
+    List.Add({W-165,H-181,Aboard?K::Horn:K::Shoot,Aboard?TEXT("Гудок"):TEXT("Огонь"),69});
+    List.Add({W-87,H-66,Aboard?K::View:K::Jump,Aboard?TEXT("Камера"):TEXT("Прыжок"),50});
+    List.Add({W-300,H-103,K::Use,Aboard?TEXT("Выйти"):TEXT("Действие"),61});
+    List.Add({W-302,H-247,Aboard?K::Reverse:K::Torch,Aboard?TEXT("Реверс"):TEXT("Фонарь"),50});
+    if(Aboard)List.Add({W-143,H-326,K::Switch,TEXT("Стрелка"),50});
+    else if(!Guest&&GapToTrain()<6&&Speed<.1f)List.Add({W-143,H-326,K::Build,TEXT("Верстак"),50});
+    if(!Guest&&Speed<.1f&&(GapToTrain()<7||CarAt()>=0))List.Add({Mid+177,H-67,K::Manage,TEXT("Состав")});
+    if(Linked)List.Add({Mid-177,H-67,K::Voice,TEXT("Голос")});
     return List;
 }
 void FRailSession::TouchInput(FRailInput& I)
 {
     auto* PC=CastChecked<ARailController>(Owner->GetController());
+    FVector2D Points[10];
+    for(int J=0;J<10;J++){
+        bool Active=false;
+        PC->GetInputTouchState(ETouchIndex::Type(J),Points[J].X,Points[J].Y,Active);
+        if(!Active)Points[J]=FVector2D(-1,-1);
+    }
+    TouchFrame(I,PC->Events,Points);
+}
+void FRailSession::TouchFrame(FRailInput& I,int32& Count,const FVector2D* Points)
+{
     FRailLayout L(I.W,I.H,Page);
     const auto Buttons=TouchButtons(L.W,L.H);
+    const bool Game=Page==2&&!Panel&&Cut<=0&&!CrewMenu&&!Down;
+    I.StickX=I.StickY=0;TouchPressed=0;
     FMemory::Memzero(I.Held);
-    auto Tap=[&](int Key){if(PC->Events<64)I.Press[PC->Events++]=Key;};
+    // Drop synthetic mouse clicks generated by Android for the same touch.
+    int Kept=0;
+    for(int J=0;J<Count;J++)if(I.Press[J]!=1)I.Press[Kept++]=I.Press[J];
+    Count=Kept;FMemory::Memzero(I.Press+Count,64-Count);
+    auto Tap=[&](int Key){if(Count<64)I.Press[Count++]=Key;};
+    if(!Game||(StickFinger>=0&&Points[StickFinger].X<0)){
+        StickFinger=-1;StickCap=FVector2D::ZeroVector;
+    }
     for(int J=0;J<10;J++){
-        float X=0,Y=0;bool Down=false;
-        PC->GetInputTouchState(ETouchIndex::Type(J),X,Y,Down);
         int& Role=TouchRole[J];
-        if(!Down){Role=0;continue;}
-        FVector2D P(X/L.Scale,Y/L.Scale);
+        if(Points[J].X<0){Role=0;continue;}
+        FVector2D P=Points[J]/L.Scale;
         if(!Role){
             Fingers[J]=P;
-            Role=1;
-            const auto* Button=Buttons.FindByPredicate([&](const FButton& B){
-                return FMath::Abs(P.X-B.X)<73&&FMath::Abs(P.Y-B.Y)<39;
-            });
-            if(Button)Tap(Button->Action<0?27:Keys[Button->Action]);
-            else if(Page!=2||Panel||Cut>0){Role=2;Tap(1);}
-            else Role=P.X<330&&P.Y>L.H-470?3:4;
+            const auto* Button=Buttons.FindByPredicate([&](const FButton& B){return B.Hit(P);});
+            if(Button){
+                Role=Button->Action<0?1:10+Button->Action;
+                Tap(Button->Action<0?27:Keys[Button->Action]);
+            }else if(!Game){Role=2;Tap(1);}
+            else if(StickFinger<0&&P.X<375&&P.Y>L.H-383){
+                StickFinger=J;Role=3;
+                StickBase={FMath::Clamp(P.X,130.f,250.f),FMath::Clamp(P.Y,L.H-248,L.H-133)};
+            }else Role=4;
         }
-        if(Role==2){I.X=X;I.Y=Y;I.Held[1]=1;}
-        if(Page!=2||Panel)continue;
-        if(Role==3){
-            FVector2D D=P-FVector2D(167,L.H-312);
-            I.Held[Keys[0]]=D.Y< -24;
-            I.Held[Keys[1]]=D.Y>24;
-            I.Held[Keys[2]]=D.X< -24;
-            I.Held[Keys[3]]=D.X>24;
+        if(!Game&&Role!=2){Role=1;continue;}
+        if(Role==2&&!Game){I.X=Points[J].X;I.Y=Points[J].Y;I.Held[1]=1;}
+        if(Role==3&&StickFinger==J){
+            FVector2D D=P-StickBase;
+            if(Aboard)D.X=0;
+            const float Radius=D.Size();
+            const FVector2D Unit=D.GetSafeNormal();
+            StickCap=Unit*FMath::Min(Radius,84.f);
+            const float Power=FMath::Clamp((Radius-10.f)/74.f,0.f,1.f);
+            I.StickX=Unit.X*Power;I.StickY=-Unit.Y*Power;
         }
-        if(Role==4){
+        if(Role>=10){
+            int Action=Role-10;
+            TouchPressed|=1ull<<Action;
+            if(Action==RailKey::Voice)I.Held[Keys[Action]]=1;
+            if(Action==RailKey::Shoot&&!Aboard&&Flash<=0&&!I.Press[0])Tap(Keys[Action]);
+        }
+        if(Role==4||Role==10+RailKey::Shoot){
             I.DX+=(P.X-Fingers[J].X)*1.32f;
             I.DY+=(P.Y-Fingers[J].Y)*1.32f;
         }

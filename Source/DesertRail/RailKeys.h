@@ -42,6 +42,7 @@ enum Action {
     Leave,
     Join,
     Help,
+    Crew,Emote,Chat,Mark,
     Count
 };
 struct FBinding { int Code; const TCHAR* Name; };
@@ -84,6 +85,10 @@ static const FBinding Bindings[]={
     {119,TEXT("Выйти из сети")},
     {120,TEXT("Подключиться из главного меню")},
     {112,TEXT("Справка и назначение клавиш")},
+    {113,TEXT("Экипаж и параметры рейса")},
+    {114,TEXT("Колесо жестов")},
+    {13,TEXT("Чат экипажа")},
+    {4,TEXT("Отметить цель")},
 };
 static_assert(UE_ARRAY_COUNT(Bindings)==Count,"Missing key description");
 static const TCHAR* const Groups[]={TEXT("Пешком"),TEXT("Поезд"),TEXT("Вагон"),TEXT("Связь и меню")};
@@ -91,10 +96,10 @@ static const int Tabs[][14]={
     {Forward,Back,Left,Right,Sprint,Jump,Use,Shoot,Torch,Bag,Eat,Drink,Map,Count},
     {Forward,Back,Use,View,Reverse,Horn,Lights,Radio,Switch,Build,Manage,Count},
     {Door,Roof,Paint,Furniture,MoveF,MoveB,MoveL,MoveR,Yaw,Pitch,Roll,Dismantle,Count},
-    {Voice,Host,Join,Leave,Help,Count}
+    {Voice,Host,Join,Leave,Help,Crew,Emote,Chat,Mark,Count}
 };
 inline bool Supported(int K){
-    return K==1||K==2||(K>=4&&K<=6)||K==8||K==16||K==17||K==32||
+    return K==1||K==2||(K>=4&&K<=6)||K==8||K==13||K==16||K==17||K==32||
         (K>=33&&K<=40)||K==45||K==46||(K>=48&&K<=57)||(K>=65&&K<=90)||
         (K>=96&&K<=105)||(K>=112&&K<=123&&K!=115)||K==190;
 }
@@ -108,6 +113,7 @@ struct FRailLayout {
         W=PixelsX/Scale; H=PixelsY/Scale;
         X=62;Y=(H-720)/2+208;Width=460;Step=48;
         if(Page==0){Y=(H-720)/2+287;Width=358;Step=52;}
+        if(Page==5)Step=44;
         if(Page==3){Y=(H-720)/2+216;Width=390;Step=56;}
         if(Page==4){Y=(H-720)/2+144;Width=542;Step=43;}
         if(Page==12||Page==15){X=(W-884)/2;Width=884;Y=(H-720)/2+159;Step=35;}

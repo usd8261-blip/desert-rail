@@ -4,12 +4,12 @@
 #include "Components/AudioComponent.h"
 
 namespace {
-const TCHAR* Cars[]={TEXT("Платформа"),TEXT("Цистерна"),TEXT("Мастерская"),TEXT("Прожектор"),TEXT("Крытый вагон"),TEXT("Склад"),TEXT("Теплица"),TEXT("Энергоблок"),TEXT("Стол"),TEXT("Шкаф"),TEXT("Стул"),TEXT("Сундук")};
-const int Costs[][2]={{4,6},{5,8},{7,9},{4,10},{8,8},{9,7},{7,6},{6,12},{3,1},{5,2},{2,0},{3,2}};
+const TCHAR* Cars[]={TEXT("Платформа"),TEXT("Цистерна"),TEXT("Мастерская"),TEXT("Прожектор"),TEXT("Крытый вагон"),TEXT("Склад"),TEXT("Теплица"),TEXT("Энергоблок"),TEXT("Медвагон"),TEXT("Стол"),TEXT("Шкаф"),TEXT("Стул"),TEXT("Сундук")};
+const int Costs[][2]={{4,6},{5,8},{7,9},{4,10},{8,8},{9,7},{7,6},{6,12},{8,10},{3,1},{5,2},{2,0},{3,2}};
 }
 FString FRailSession::KeyCap(int K){
     switch(K){
-    case 1:return TEXT("ЛКМ");case 2:return TEXT("ПКМ");case 4:return TEXT("СКМ");
+    case 13:return TEXT("Enter");case 1:return TEXT("ЛКМ");case 2:return TEXT("ПКМ");case 4:return TEXT("СКМ");
     case 5:return TEXT("М4");case 6:return TEXT("М5");case 8:return TEXT("Backspace");
     case 16:return TEXT("Shift");case 17:return TEXT("Ctrl");case 32:return TEXT("Пробел");
     case 33:return TEXT("PgUp");case 34:return TEXT("PgDn");case 35:return TEXT("End");case 36:return TEXT("Home");
@@ -33,6 +33,7 @@ void FRailSession::Start(bool Resume)
     if(Resume&&!Load(Slot,Next)){Say(TEXT("В этом слоте нет сохранения"));return;}
     if(!Resume)Next.Seed=FMath::RandRange(1,65535);
     Run=MoveTemp(Next);
+    Fell.Reset();Damage.Reset();Pins.Reset();Log.Reset();Down=false;CrewMenu=0;
     Clouds.Reset();Marks.Reset();ExhaustDelay=LastSpeed=0;LastHeading=Heading(Run.Train);
     Swing=SwingRate=FVector2D::ZeroVector;
     Aboard=true;Riding=Cab=Lamp=Radio=false;Speed=Yaw=Intro=Cut=MessageTime=Note=Jump=0;Pitch=-12;
@@ -59,7 +60,7 @@ int32 FRailSession::Rows()const
         int N=0;while(RailKey::Tabs[KeyTab][N]!=RailKey::Count)++N;
         return N;
     }
-    const int Sizes[]={6,0,0,6,11,8,4,8,5,5,4,2,0,2,2,0,0,0};
+    const int Sizes[]={6,0,0,6,11,9,4,8,5,5,4,2,0,2,2,0,0,0};
     return Sizes[Page];
 }
 FString FRailSession::Label(int32 N)const
@@ -76,7 +77,7 @@ FString FRailSession::Label(int32 N)const
         return Lines[N];
     }
     case 5:case 6:{
-        int J=Page==5?N:N+8;
+        int J=Page==5?N:N+9;
         return Cars[J];}
     case 7:{
         const TCHAR* Lines[]={TEXT("Заправить  /  1 канистра"),TEXT("Починить  /  1 металл"),TEXT("Охладить  /  1 вода"),TEXT("Цвет локомотива"),TEXT("Выбрать вагон"),TEXT("Сдвинуть вперёд"),TEXT("Отцепить хвост"),TEXT("Прицепить вагон")};
@@ -93,7 +94,7 @@ FString FRailSession::Label(int32 N)const
 }
 int FRailSession::Cost(int N,int Resource)const
 {
-    return Costs[Page==5?N:N+8][Resource];
+    return Costs[Page==5?N:N+9][Resource];
 }
 void FRailSession::Choose(int Step)
 {
@@ -127,7 +128,7 @@ void FRailSession::Choose(int Step)
         else Options[N]^=1;
         SaveOptions(true);
     }else if(Page==5||Page==6){
-        int J=Page==5?N:N+8;
+        int J=Page==5?N:N+9;
         int C=CarAt();
         if(Run.Stock[2]<Costs[J][0]||Run.Stock[3]<Costs[J][1]){Say(TEXT("Недостаточно материалов"));return;}
         if(Page==5){
@@ -144,7 +145,7 @@ void FRailSession::Choose(int Step)
         Say(FString(TEXT("Готово   /   "))+Cars[J]);Menu(2);
     }else if(Page==7){
         if(N==0&&Run.Stock[4]){Run.Stock[4]--;Run.Fuel+=25;Say(TEXT("Топливо +25 л"));}
-        else if(N==1&&Run.Stock[3]&&Run.Condition<100){Run.Stock[3]--;Run.Condition=FMath::Min(100.f,Run.Condition+(Has(2)?55:30));Say(TEXT("Ремонт завершён"));}
+        else if(N==1&&Run.Stock[3]&&Run.Condition<100){Run.Stock[3]--;Run.Condition=FMath::Min(100.f,Run.Condition+(Has(2)?55:30)+(Online()->Job==2?20:0));Say(TEXT("Ремонт завершён"));}
         else if(N==2&&Run.Stock[1]&&Run.Condition<100){Run.Stock[1]--;Run.Condition=FMath::Min(100.f,Run.Condition+12);Say(TEXT("Котёл охлаждён"));}
         else if(N==3)Run.Paint=(Run.Paint+4+Step)%4;
         else if(N==4&&Run.Cars.Num())From=(From+Run.Cars.Num()+Step)%Run.Cars.Num();
@@ -205,7 +206,8 @@ void FRailSession::Input(const FRailInput& I)
             // The join shortcut also runs on the title screen, where a click and
             // vertical arrows already navigate the menu.
             const int JoinKey=Remap==RailKey::Join?K:Keys[RailKey::Join]==K?Keys[Remap]:Keys[RailKey::Join];
-            if(!RailKey::Supported(K)||JoinKey==1||JoinKey==38||JoinKey==40){
+            if((K==13&&Remap!=RailKey::Chat)||(Remap==RailKey::Crew&&(K==1||K==38||K==40))||
+                !RailKey::Supported(K)||JoinKey==1||JoinKey==38||JoinKey==40){
                 Say(TEXT("Эта клавиша зарезервирована"));return;
             }
             for(int J=0;J<RailKey::Count;++J)if(J!=Remap&&Keys[J]==K){Conflict=J;return;}
@@ -324,7 +326,9 @@ bool FRailSession::Tick(const FRailInput& I,FRailFrame& Frame)
     float Dt=I.Focus?FMath::Clamp(I.Dt,0.f,.06f):0;
     Time+=Dt;MessageTime-=Dt;
     Network(Dt,I);
-    if(I.Focus)Input(I);
+    const bool Blocked=I.Focus&&CrewInput(I);
+    if(I.Focus&&!Blocked&&!Down)Input(I);
+    if(Down&&!Has(8)){Down=false;CrewMenu=0;Menu(11);}
     if(Page==1){
         float Before=Intro;Intro+=Dt;
         if(Before<100&&Intro>=100)Audio(TEXT("driver-intro"));
@@ -333,7 +337,9 @@ bool FRailSession::Tick(const FRailInput& I,FRailFrame& Frame)
     }
     if(Page==2&&!Panel&&Dt>0){
         if(Radio&&(!Effect.IsValid()||!Effect->IsPlaying()))Audio(FMath::FRand()<.015f?TEXT("secret-radio"):TEXT("music"),false);
-        Simulate(I,Dt);
+        if(Down){Speed=0;if(!Guest)Encounter(Dt);}
+        else if(Blocked){FRailInput Empty{};Simulate(Empty,Dt);}
+        else Simulate(I,Dt);
     }
     if(Page<=2&&!Panel&&Dt>0)UpdateEffects(Dt);
     Landscape();Scene(Frame);
@@ -342,6 +348,19 @@ bool FRailSession::Tick(const FRailInput& I,FRailFrame& Frame)
 void FRailSession::Preview(int Frame)
 {
     if(!Sandbox)return;
+    if(FParse::Param(FCommandLine::Get(),TEXT("RailFloodTest"))){
+        if(Frame==2){
+            Menu(2);Run=FRailRun();Run.Train=29140;Run.Day=29;Run.DayRate=1;
+            Aboard=false;Pitch=-6;Yaw=90;Options[0]=200;Options[3]=1;
+            Player={29056,12,0};
+        }
+        // Repeat the same segment after 6 origin changes, from shore and in the water.
+        Run.Clock=Frame<45?91.f:34.f;Run.Weather=Frame<45?63.f:Frame<72?4.f:36.f;
+        if(Frame==72){Player={29055,21,0};Pitch=-12;Yaw=73;}
+        if(Frame==110){Options[3]=0;Player={29056,12,0};Yaw=90;Pitch=-6;}
+        if(Frame==135)Quit=true;
+        return;
+    }
     if(Frame==32&&ReadySlot())Row=1;
     if(Frame==33&&NewConfirm){Row=1;Choose(1);}
     if(Frame==226){

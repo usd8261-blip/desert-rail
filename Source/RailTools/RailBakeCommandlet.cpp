@@ -157,12 +157,63 @@ int32 URailBakeCommandlet::Main(const FString& Params)
     Family->AddressX=TA_Clamp;
     Family->AddressY=TA_Clamp;
     if(!Write(Family)) return 2;
+    // Tileable relief fields in RGB: oxidised plate, timber, canvas.
+    const int32 Size=2048;
+    TArray<FColor> Atlas;
+    Atlas.SetNumUninitialized(Size*Size);
+    FRandomStream Grain(7519);
+    auto Tone=[](float X){return uint8(FMath::Clamp(X,0.f,255.f));};
+    for(int32 Y=0;Y<Size;Y++){
+        float V=Y*(2*PI/Size),Scratch=Grain.FRand();
+        for(int32 X=0;X<Size;X++){
+            float U=X*(2*PI/Size),Dust=Grain.FRand()-.5f;
+            float Swell=FMath::Sin(3*U+FMath::Sin(13*V))+FMath::Sin(5*V-2*U);
+            float GrainLine=V*80+Swell*1.35f+FMath::Sin(9*U+V*32);
+            float Ring=FMath::Abs(FMath::Sin(GrainLine));
+            float Wood=154-88*FMath::Pow(Ring,9.f)+Dust*38+Swell*10+12*FMath::Cos(GrainLine*4);
+            float Rust=FMath::PerlinNoise2D({FMath::Sin(U)*44+FMath::Cos(V)*29,FMath::Sin(V)*36-FMath::Cos(U)*48});
+            float Steel=126+Rust*72+Dust*58+(Scratch>.964f?48*FMath::Sin(6*U):0)-(Dust>.479f?64:0);
+            float Weave=127+Dust*31+41*FMath::Cos(256*U+.4f*Swell)*FMath::Cos(256*V)+29*FMath::Sin(512*V);
+            // Periodic soil in alpha. Integer lattice periods keep all octaves seamless.
+            float Soil=128+Dust*34;
+            for(int32 Octave=0;Octave<7;++Octave){
+                int32 Period=8<<Octave;
+                float A=float(X)*Period/Size,B=float(Y)*Period/Size;
+                int32 I=int32(A),J=int32(B);
+                auto Sample=[Period](int32 L,int32 M){
+                    uint32 H=uint32((L%Period)+(M%Period)*Period+Period*Period);
+                    H=(H^(H>>16))*0x7feb352du;
+                    H=(H^(H>>15))*0x846ca68bu;
+                    return float((H^(H>>16))&65535u)/32768.f-1.f;
+                };
+                float S=FMath::SmoothStep(0.f,1.f,A-I),T=FMath::SmoothStep(0.f,1.f,B-J);
+                float Field=FMath::Lerp(FMath::Lerp(Sample(I,J),Sample(I+1,J),S),
+                    FMath::Lerp(Sample(I,J+1),Sample(I+1,J+1),S),T);
+                Soil+=Field*(52.f-5.f*Octave);
+                if(Octave==2) Wood+=Field*25;
+                if(Octave==3) Steel+=Field*34;
+                if(Octave==4) Weave+=Field*18;
+            }
+            Atlas[Y*Size+X]=FColor(Tone(Steel),Tone(Wood),Tone(Weave),Tone(Soil));
+        }
+    }
+    auto* GrainMap=Asset<UTexture2D>(TEXT("RailDetail"));
+    GrainMap->Source.Init(Size,Size,1,1,TSF_BGRA8,(uint8*)Atlas.GetData());
+    GrainMap->SRGB=false;
+    GrainMap->CompressionSettings=TC_Masks;
+    GrainMap->AddressX=GrainMap->AddressY=TA_Wrap;
+    if(!Write(GrainMap))return 2;
     {
         FGraph G(TEXT("Surface"));
+        G.M->bUseFullPrecision=true;
         auto* Print=G.Node<UMaterialExpressionTextureObject>(-1500,-230);
         Print->Texture=Family;
         G.Sources.Add(TEXT("Portrait"),Print);
-        auto* P=G.Program(TEXT("Surface"),TEXT("Pigment Tags Portrait Geo Track Climate Features Timers Lamps"),0);
+        auto* Detail=G.Node<UMaterialExpressionTextureObject>(-1500,-340);
+        Detail->Texture=GrainMap;
+        Detail->SamplerType=SAMPLERTYPE_Masks;
+        G.Sources.Add(TEXT("Relief"),Detail);
+        auto* P=G.Program(TEXT("Surface"),TEXT("Pigment Tags Portrait Relief Geo Track Climate Features Timers Lamps"),0);
         G.M->BaseColor.Connect(0,G.Mask(P,false));
         G.M->Roughness.Connect(0,G.Mask(P,true));
         auto* Mirror=G.Node<UMaterialExpressionTextureObjectParameter>(-1500,-470);
@@ -180,10 +231,16 @@ int32 URailBakeCommandlet::Main(const FString& Params)
     {
         FGraph G(TEXT("Water"));
         G.M->bTangentSpaceNormal=false;
-        auto* P=G.Program(TEXT("Water"),TEXT("Timers Lake Geo Features Climate"),0);
+        auto* Reflection=G.Node<UMaterialExpressionTextureObjectParameter>(-1500,-470);
+        Reflection->ParameterName=TEXT("FloodView");
+        Reflection->Texture=Family;
+        Reflection->ExpressionGUID=FGuid::NewGuid();
+        G.Sources.Add(TEXT("FloodView"),Reflection);
+        auto* P=G.Program(TEXT("Water"),TEXT("Timers Lake Geo Features Climate Pigment"),0);
         G.M->BaseColor.Connect(0,G.Mask(P,false));
         G.M->Roughness.Connect(0,G.Mask(P,true));
-        G.M->Normal.Connect(0,G.Program(TEXT("Ripples"),TEXT("Timers Climate Features"),650,true));
+        G.M->Normal.Connect(0,G.Program(TEXT("Ripples"),TEXT("Timers Climate Features Pigment"),650,true));
+        G.M->EmissiveColor.Connect(0,G.Program(TEXT("FloodReflection"),TEXT("Timers Climate Features Pigment FloodView ReflectEye ReflectFront ReflectRight ReflectUp Flood"),1020,true));
         if(!G.Finish()) return 4;
     }
     for(FString Name:{TEXT("Glass"),TEXT("Vapour")})

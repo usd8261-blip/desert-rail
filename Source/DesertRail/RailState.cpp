@@ -60,18 +60,21 @@ bool Legacy(const TArray<uint8>& Data,FRailRun& Out)
     return !A.IsError()&&Out.Stage<=3&&Out.Day>0&&Out.Clock>=0&&Out.Clock<160&&Out.Health>=0&&Out.Health<=100&&Out.Train>=0&&Out.Train<1.e7f&&FMath::IsFinite(Out.Fuel);
 }
 }
-void FRailRun::Serialize(FArchive& Ar)
+void FRailRun::Serialize(FArchive& Ar,bool Extended)
 {
     Ar<<Seed<<Day<<Stage<<Paint<<Upgrade<<Train<<Fuel<<Health<<Food<<Water<<Condition<<Clock<<Weather<<Battery<<Charge;
     for(int& N:Stock)Ar<<N;
     Ar<<Lights<<School<<Reverse<<Cars<<Park<<Loot<<Left<<Fixed;
     for(int& N:Storage)Ar<<N;
+    if(Extended)Ar<<Motor<<Danger<<SkyMode<<DayRate<<Mud<<Ruins;
+    if(Ar.IsLoading()&&(Motor<0||Motor>2||Danger<0||Danger>2||SkyMode<0||SkyMode>2||DayRate<0||DayRate>2||
+        !FMath::IsFinite(Mud)||Mud<0||Mud>1||Cars.ContainsByPredicate([](const FRailCar& C){return C.Kind<0||C.Kind>8;})))Ar.SetError();
 }
 bool FRailSession::SlotExists(int Index)const{return FPaths::FileExists(PathFor(Index,Sandbox));}
 bool FRailSession::Save(int32 Index)
 {
     FBufferArchive A;
-    uint32 Magic=0x44524e02;
+    uint32 Magic=0x44524e03;
     A<<Magic;Run.Serialize(A);
     uint32 CRC=FCrc::MemCrc32(A.GetData(),A.Num());A<<CRC;
     return WriteFile(PathFor(Index,Sandbox),A);
@@ -85,8 +88,8 @@ bool FRailSession::Load(int32 Index,FRailRun& Out)
     if(CRC!=FCrc::MemCrc32(B.GetData(),B.Num()-4))return false;
     FMemoryReader A(B);
     uint32 Magic=0;A<<Magic;
-    if(Magic!=0x44524e01&&Magic!=0x44524e02)return false;
-    Out.Serialize(A);
+    if(Magic!=0x44524e01&&Magic!=0x44524e02&&Magic!=0x44524e03)return false;
+    Out.Serialize(A,Magic==0x44524e03);
     if(!A.IsError()&&Magic==0x44524e01){
         // Keep parked cars behind the longer consist without moving the locomotive.
         Out.Park.Sort([](const FRailCar& ACar,const FRailCar& BCar){return ACar.Parked>BCar.Parked;});
@@ -117,14 +120,14 @@ void FRailSession::Bind(int Action,int Key)
 void FRailSession::ReadOptions(const TArray<uint8>& Data)
 {
     const bool LegacyKeys=Data.Num()==sizeof(Options)+12*sizeof(int32);
-    if(!LegacyKeys&&Data.Num()!=sizeof(Options)+sizeof(Keys))return;
+    if(!LegacyKeys&&Data.Num()!=sizeof(Options)+sizeof(Keys)&&Data.Num()!=sizeof(Options)+38*sizeof(int32))return;
     int32 Values[10+RailKey::Count]={};
     FMemory::Memcpy(Values,Data.GetData(),Data.Num());
     for(int I=0;I<10;I++)if(Values[I]<0||Values[I]>400)return;
     if(Values[0]<60||Values[6]<60||Values[6]>110)return;
     FMemory::Memcpy(Options,Values,sizeof(Options));
     DefaultKeys();
-    const int Total=LegacyKeys?12:RailKey::Count;
+    const int Total=(Data.Num()-sizeof(Options))/sizeof(int32);
     for(int I=0;I<Total;I++)if(RailKey::Supported(Values[10+I]))Bind(I,Values[10+I]);
 }
 void FRailSession::SaveOptions(bool Write)
@@ -138,6 +141,7 @@ void FRailSession::SaveOptions(bool Write)
 }
 FRailSession::FRailSession(ARailEngine* InOwner,bool Test):Owner(InOwner),Sandbox(Test)
 {
+    TouchUI=PLATFORM_ANDROID||(Sandbox&&FParse::Param(FCommandLine::Get(),TEXT("RailTouchTest")));
     TArray<FString> Names;
     IFileManager::Get().FindFiles(Names,*(RootPath()/TEXT("*.mesh")),true,false);
     for(auto& Name:Names){

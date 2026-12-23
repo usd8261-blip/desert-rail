@@ -1,6 +1,7 @@
 #include "RailSession.h"
 #include "RailMode.h"
 #include "RailOnline.h"
+#include "EngineUtils.h"
 #include "Misc/ScopeExit.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
@@ -71,22 +72,138 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
         Glyph.Font=GEngine->GetLargeFont();
         H.Surface()->DrawItem(Glyph);
     };
-#if PLATFORM_ANDROID
     ON_SCOPE_EXIT {
-        for(const auto& Btn:TouchButtons(W,B)){
-            Rect(Btn.X-71,Btn.Y-36,142,72,Glass);
-            Rect(Btn.X-71,Btn.Y+33,142,3,Gold);
-            Text(Btn.X,Btn.Y-13,21,Btn.Caption,White,1,.5f,136);
+        if(Linked&&Page==2&&!Panel&&!CrewMenu){
+            auto Tag=[&](FVector Point,const FString& Title,Color Tint,bool Waypoint){
+                FVector V=Camera.UnrotateVector(Point-Eye);
+                if(V.X<.15f||(!Waypoint&&V.Size()>55))return;
+                float Scale=W*.5f/FMath::Tan(FMath::DegreesToRadians(Options[6]*.5f))/V.X;
+                float X=W*.5f+V.Y*Scale,Y=B*.5f-V.Z*Scale;
+                if(X<0||X>W||Y<0||Y>B)return;
+                FString Name=Waypoint?Title+FString::Printf(TEXT("  ·  %d м"),FMath::RoundToInt(V.Size())):Title;
+                float A=Len(Name,16)+24;
+                Rect(X-A/2,Y-33,A,27,Glass);Text(X,Y-30,16,Name,Tint,1,.5f);
+                Rect(X-3,Y-3,6,6,Tint);
+            };
+            for(TActorIterator<ARailEngine> It(Owner->GetWorld());It;++It)if(*It!=Owner&&It->Seat>=0&&!It->InCab)
+                Tag(It->SmoothPos+FVector(0,0,It->Unconscious?.65f:2.06f),It->CrewNick,It->Unconscious?Rust:Jade,false);
+            for(auto& Pair:Pins){
+                const auto& Pin=Pair.Value;
+                if(Pin.Until<Time||Pin.Car>Run.Cars.Num())continue;
+                FVector P=Pin.At;
+                if(Pin.Car>=0)P=OnTrain(Pin.Car?Centre(Pin.Car-1):Run.Train,P.X,P.Y,P.Z);
+                Tag(P,Pin.Name,Gold,true);
+            }
+            int Lines=0;
+            for(int J=Log.Num()-1;J>=0&&Lines<4;--J)if(Log[J].Until>Time){
+                float Y=(TouchUI?B-402:B-286)-28*Lines++;
+                Rect(24,Y,508,27,Glass);Text(34,Y+3,16,Log[J].Text,White,1,0,488);
+            }
         }
-        if(Page==2&&!Panel&&Cut<=0){
-            Rect(58,B-420,218,216,Glass);
-            Text(167,B-406,22,Aboard?TEXT("Тяга"):TEXT("Вперёд"),Gold,1,.5f);
-            Text(167,B-252,22,Aboard?TEXT("Тормоз"):TEXT("Назад"),Gold,1,.5f);
-            if(!Aboard)Text(167,B-328,24,TEXT("<                  >"),White,1,.5f);
-            Rect(153,B-326,28,28,Gold);
+        if(Down){
+            Rect(0,0,W,B,Color(.052f,.009f,.013f,.74f));
+            Text(W/2,B/2-56,35,TEXT("Ждём помощи"),White,2,.5f);
+            Text(W/2,B/2+4,20,TEXT("Товарищ может вернуть вас в строй в медицинском вагоне"),Gold,1,.5f);
+        }
+        float X=(W-820)/2,Y=(B-600)/2;
+        if(CrewMenu){
+            Rect(0,0,W,B,Color(.001f,.004f,.009f,.69f));
+            Rect(X,Y,820,600,Ink);Rect(X,Y,820,4,Gold);
+            const TCHAR* Head[]={TEXT(""),TEXT("Экипаж  /  Рейс"),TEXT("Жесты"),TEXT("Чат экипажа"),TEXT("Друзья")};
+            Text(X+30,Y+26,28,Head[CrewMenu],White,2);
+            if(CrewMenu==2){
+                for(int J=0;J<72;J++){
+                    float T=J*PI/36;
+                    Stroke(X+410+205*FMath::Cos(T),Y+304+193*FMath::Sin(T),X+410+205*FMath::Cos(T+.08f),Y+304+193*FMath::Sin(T+.08f),Line,4);
+                }
+                Text(X+410,Y+292,18,TEXT("Выберите жест"),Gold,1,.5f);
+            }
+            if(CrewMenu==3){
+                int First=FMath::Max(0,Log.Num()-5);
+                for(int J=First;J<Log.Num();J++)Text(X+32,Y+79+27*(J-First),18,Log[J].Text,White,0,0,749);
+                Rect(X+30,Y+224,760,51,Tile);Rect(X+30,Y+273,760,2,Jade);
+                Text(X+43,Y+237,20,Draft.IsEmpty()?TEXT("Введите сообщение  ·  Tab меняет язык"):Draft+TEXT("_"),Draft.IsEmpty()?Fog:White,1,0,735);
+            }
+            if(CrewMenu==4){
+                Text(X+421,Y+46,16,TEXT("Ваш список    /    8 мест"),Jade);
+                if(!Online()->Friends.Num())Text(X+421,Y+109,16,TEXT("Добавьте товарища в общем рейсе"),Fog);
+                Text(X+32,Y+363,16,Page==0?TEXT("Выберите друга для поиска рейса в EOS"):TEXT("Приглашение содержит код рейса"),Gold,1,0,366);
+            }
+            Text(W/2,Y+561,16,SocialNote,Gold,1,.5f,772);
+        }
+        for(const auto& Btn:CrewButtons(W,B)){
+            const auto P=Btn.Rect.Min,A=Btn.Rect.GetSize();
+            bool Selected=Btn.Id==10+Online()->Job;
+            bool Hot=Btn.Rect.IsInside({CursorX/S,CursorY/S})&&Btn.Id!=0;
+            if(Btn.Id)Rect(P.X,P.Y,A.X,A.Y,Selected?Jade:Hot?Gold:CrewMenu?Tile:Glass);
+            Text(P.X+A.X/2,P.Y+A.Y/2-11,Btn.Id?18:16,Btn.Caption,Selected||Hot?Ink:Btn.Id?White:Fog,1,.5f,A.X-10);
         }
     };
-#endif
+    ON_SCOPE_EXIT {
+        if(!TouchUI||CrewMenu||Down)return;
+        auto Disc=[&](float X,float Y,float R,Color Fill,Color Edge){
+            for(int J=0;J<36;J++){
+                const float A=J*PI/18,D=(J+1)*PI/18;
+                Stroke(X+R*FMath::Cos(A),Y+R*FMath::Sin(A),X+R*FMath::Cos(D),Y+R*FMath::Sin(D),Edge,2.4f);
+            }
+            const float Slice=(R-2)/24;
+            for(int J=-24;J<24;J++){
+                const float V=(J+.5f)*Slice;
+                float Half=FMath::Sqrt(FMath::Max(0.f,FMath::Square(R-2)-V*V));
+                const float Pixel=FMath::RoundToFloat((Y+J*Slice)*S);
+                const float NextPixel=FMath::RoundToFloat((Y+(J+1)*Slice)*S);
+                Rect(X-Half,Pixel/S,2*Half,(NextPixel-Pixel)/S,Fill);
+            }
+        };
+        if(Page==2&&!Panel&&Cut<=0){
+            const auto C=StickFinger<0?FVector2D(183,B-177):StickBase;
+            const auto Knob=C+StickCap;
+            Disc(C.X,C.Y,112,Color(.005,.013,.022,.34),Color(1,1,1,.42));
+            for(int J=0;J<4;J++){
+                if(Aboard&&!(J%2))continue;
+                float A=J*PI/2;
+                FVector2D V(FMath::Cos(A),FMath::Sin(A)),T(V.Y,-V.X);
+                for(float Sign:{-1.f,1.f}){
+                    auto Tail=C+V*87+T*12*Sign,Tip=C+V*99;
+                    Stroke(Tail.X,Tail.Y,Tip.X,Tip.Y,White,4);
+                }
+            }
+            if(Aboard){
+                Rect(C.X-45,C.Y-149,90,25,Glass);
+                Text(C.X,C.Y-148,18,TEXT("ТЯГА"),White,2,.5f);
+                Rect(C.X-49,C.Y+118,98,25,Glass);
+                Text(C.X,C.Y+119,18,TEXT("ТОРМОЗ"),White,2,.5f);
+            }
+            Stroke(C.X,C.Y,Knob.X,Knob.Y,Color(1,.62,.18,.38),19);
+            Disc(Knob.X,Knob.Y,44,StickFinger<0?Color(.7,.82,.86,.46):Gold,White);
+        }
+        for(const auto& Btn:TouchButtons(W,B)){
+            const float X=Btn.X,Y=Btn.Y,R=Btn.Radius;
+            bool Active=Btn.Action>=0&&(TouchPressed&(1ull<<Btn.Action));
+            if(R>0){
+                Color Edge=Btn.Action==Key::Shoot||Btn.Action==Key::Horn?Gold:Btn.Action==Key::Use?Jade:White;
+                Disc(X,Y,R,Active?Edge:Color(.008,.018,.024,.68),Edge);
+                Color C=Active?Ink:Edge;
+                if(Btn.Action==Key::Shoot){
+                    for(int J=0;J<20;J++){
+                        float A=J*PI/10,D=(J+1)*PI/10;
+                        Stroke(X+18*FMath::Cos(A),Y-13+18*FMath::Sin(A),X+18*FMath::Cos(D),Y-13+18*FMath::Sin(D),C,3);
+                    }
+                    for(float Sign:{-1.f,1.f}){
+                        Stroke(X+Sign*10,Y-13,X+Sign*26,Y-13,C,3);
+                        Stroke(X,Y-13+Sign*10,X,Y-13+Sign*26,C,3);
+                    }
+                }
+                Text(X,Y+(Btn.Action==Key::Shoot?14:-13),22,Btn.Caption,Active?Ink:White,2,.5f,1.76f*R);
+            }else{
+                Rect(X-53,Y-30,106,60,Active?Gold:Glass);
+                Rect(X-49,Y+28,98,2,Active?White:Line);
+                FString Caption=Btn.Caption;
+                if(Btn.Action==Key::Eat||Btn.Action==Key::Drink)Caption+=FString::Printf(TEXT(" ×%d"),Run.Stock[Btn.Action==Key::Eat?0:1]);
+                Text(X,Y-12,20,Caption,Active?Ink:White,1,.5f,99);
+            }
+        }
+    };
     auto Chip=[&](float X,float Y,const FString& T,Color C){
         float A=FMath::Max(25.f,Len(T,14)+14);
         Rect(X,Y+2,A,23,Color(.01f,.018f,.024f));Rect(X,Y,A,22,C);
@@ -162,7 +279,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
                 if(SlotText[J]!=TEXT("Свободно"))Rect(U+48,Y0+251,4,4,J==Slot?Ink:Teal);
             }
             Text(X,Y0+284,16,TEXT("Слот ")+Num(Slot+1)+TEXT("    ·    ")+SlotText[Slot],ReadySlot()?Teal:White,1,0,362);
-            Text(W-33,B-42,14,TEXT("СБОРКА   2.3.0"),Fog,1,1);
+            Text(W-33,B-102,14,TEXT("СБОРКА   2.4.0"),Fog,1,1);
         }else{
             Rect(0,0,W,B,Glass);
             TileBox(X-32,Y0+116,426,472,18,Ink);
@@ -305,7 +422,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
         if(Page==5||Page==6||Page==7||Page==10)Text(X,Y0+153,16,FString::Printf(TEXT("Доски  %d      Металл  %d      Вода  %d      Канистры  %d"),Run.Stock[2],Run.Stock[3],Run.Stock[1],Run.Stock[4]),Jade);
         if(Craft){
             float Center=W*.73f;
-            const TCHAR* Tip[]={TEXT("Открытая площадка для груза"),TEXT("Запас воды на 12 порций"),TEXT("Улучшение двигателя и усиленный ремонт"),TEXT("Освещает путь при включённом питании"),TEXT("Здесь можно отдохнуть до утра"),TEXT("Хранит доски и металл"),TEXT("Выращивайте еду из запаса воды"),TEXT("Заряжает аккумулятор на стоянке")};
+            const TCHAR* Tip[]={TEXT("Открытая площадка для груза"),TEXT("Запас воды на 12 порций"),TEXT("Улучшение двигателя и усиленный ремонт"),TEXT("Освещает путь при включённом питании"),TEXT("Здесь можно отдохнуть до утра"),TEXT("Хранит доски и металл"),TEXT("Выращивайте еду из запаса воды"),TEXT("Заряжает аккумулятор на стоянке"),TEXT("Верните товарища в строй у койки")};
             Text(Center,Y0+78,31,Label(Row),White,2,.5f);
             Text(Center,Y0+127,17,Page==5?Tip[Row]:TEXT("Установка в текущем вагоне"),Fog,0,.5f);
             bool Enough=Run.Stock[2]>=Cost(Row,0)&&Run.Stock[3]>=Cost(Row,1);
@@ -349,7 +466,7 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
                 if(Pick)Chevron(X+A-28,Middle,1,C);
             }
         }
-        if(Main)Text(X,B-52,14,TEXT("ВЕРСИЯ  2.3.0"),Fog,1);
+        if(Main)Text(X,B-52,14,TEXT("ВЕРСИЯ  2.4.0"),Fog,1);
         else Text(X,B-61,16,Page==9?TEXT("Enter   Играть      Del   Удалить      Esc   Назад"):Page==4||Page==7?TEXT("← →   Изменить      Enter   Выбрать      Esc   Назад"):TEXT("Enter   Выбрать        Esc   Назад"),Fog);
     }else if(Panel==1){
         const TCHAR* Names[]={TEXT("Консервы"),TEXT("Вода"),TEXT("Доски"),TEXT("Металл"),TEXT("Канистры"),TEXT("Патроны"),TEXT("Батарейки")};
@@ -390,6 +507,32 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
         }
         Text(X,Y0+612,16,TEXT("Esc   Вернуться в рейс"),Fog);
     }else{
+        if(TouchUI){
+            const float Left=50,Right=W-50;
+            Rect(Left,24,237,114,Glass);
+            Text(Left+12,32,18,Clock+TEXT("   ·   ")+Km,White,2,0,213);
+            auto Bar=[&](float Y,const TCHAR* Caption,float V,Color C){
+                Text(Left+12,Y,15,Caption,White);
+                Rect(Left+95,Y+6,91,6,Line);
+                Rect(Left+95,Y+6,.91f*FMath::Clamp(V,0.f,100.f),6,C);
+                Text(Left+225,Y,15,Num(FMath::CeilToInt(V)),C,2,1);
+            };
+            Bar(62,TEXT("Здоровье"),Run.Health,Rust);Bar(86,TEXT("Сытость"),Run.Food,Gold);Bar(110,TEXT("Вода"),Run.Water,Blue);
+            Rect(Right-222,24,222,92,Glass);
+            Text(Right-207,34,25,Aboard?Num(int(Speed*3.6f))+TEXT(" км/ч"):TEXT("Патроны   ")+Num(Run.Stock[5]),White,2,0,191);
+            Text(Right-207,75,18,Aboard?(Run.Motor==2?TEXT("Заряд   ")+Num(int(Run.Battery))+TEXT("%"):TEXT("Топливо   ")+Num(int(Run.Fuel))+TEXT(" л")):TEXT("Фонарь   ")+Num(int(Run.Charge))+TEXT("%"),Gold,1,0,191);
+            if(Aboard){
+                Rect(Right-222,119,222,41,Glass);
+                Text(Right-207,128,17,(Run.Reverse?TEXT("Назад   ·   "):TEXT("Состав   ·   "))+Num(int(Run.Condition))+TEXT("%"),Jade);
+            }else{
+                Stroke(W/2-9,B/2,W/2+9,B/2,White,2);Stroke(W/2,B/2-9,W/2,B/2+9,White,2);
+            }
+            if(Linked){Rect(Left,142,237,36,Glass);Text(Left+12,149,17,TEXT("Рейс    ")+Online()->ActiveCode,Gold);}
+            if(Run.Stage==1||Run.Stage==2)Prompt(101,Run.Stage==1?FString::Printf(TEXT("Северная   ·   %d м"),FMath::Abs(int(Village-Run.Train))):FString(TEXT("Диктофон на площади у школы")),Gold);
+            if(!Hint.IsEmpty()&&!Aboard)Prompt(B-163,Hint,Jade);
+            if(MessageTime>0)Prompt(B-218,Message,Gold);
+            return;
+        }
         // Keep the centre clear for signals, the cab mirrors and the sights.
         const float Bottom=B-24;
         Rect(24,22,247,62,Glass);
@@ -446,12 +589,12 @@ void FRailSession::Draw(ARailHUD& H,float Width,float Height)
             }
             Text(X+75,Y+52,36,Num(int(Speed*3.6f)),White,2,.5f);
             Text(X+75,Y+95,13,Run.Reverse?TEXT("НАЗАД"):TEXT("КМ/Ч"),Gold,2,.5f);
-            Text(X+151,Y+17,14,TEXT("ТОПЛИВО"),Fog);
-            Text(X+295,Y+15,17,FString::Printf(TEXT("%.1f л"),Run.Fuel),Run.Fuel<10?Rust:Gold,2,1,85);
-            Rect(X+151,Y+44,144,5,Line);Rect(X+151,Y+44,144*FMath::Clamp(Run.Fuel/100,0.f,1.f),5,Gold);
+            Text(X+151,Y+17,14,Run.Motor==2?TEXT("ЗАРЯД"):TEXT("ТОПЛИВО"),Fog);
+            Text(X+295,Y+15,17,Run.Motor==2?FString::Printf(TEXT("%.1f %%"),Run.Battery):FString::Printf(TEXT("%.1f л"),Run.Fuel),(Run.Motor==2?Run.Battery:Run.Fuel)<10?Rust:Gold,2,1,85);
+            Rect(X+151,Y+44,144,5,Line);Rect(X+151,Y+44,144*FMath::Clamp((Run.Motor==2?Run.Battery:Run.Fuel)/100,0.f,1.f),5,Gold);
             Text(X+151,Y+65,15,TEXT("Состав"),White);
             Text(X+295,Y+65,16,Num(int(Run.Condition))+TEXT("%"),Run.Condition<35?Rust:Jade,1,1);
-            Text(X+151,Y+92,15,TEXT("Аккумулятор"),White);
+            Text(X+151,Y+92,15,Run.Motor==2?TEXT("Электровоз"):Run.Motor?TEXT("Тепловоз"):TEXT("Паровоз"),White);
             Text(X+295,Y+92,16,Num(int(Run.Battery))+TEXT("%"),Jade,1,1);
             Text(X+151,Y+118,14,TEXT("Вагонов   ")+Num(Run.Cars.Num()),Fog);
         }

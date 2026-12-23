@@ -1,5 +1,7 @@
 #include "RailSession.h"
 #include "RailMode.h"
+#include "RailOnline.h"
+#include "EngineUtils.h"
 #include "RailArchitecture.h"
 #include "Components/AudioComponent.h"
 
@@ -77,7 +79,7 @@ bool FRailSession::Inside()const
     if(CabPos.X>-5.8f&&CabPos.X<-2.9f&&FMath::Abs(CabPos.Y)<2.1f)return true;
     int C=CarAt();
     if(C>=0&&Player.Z<4.4f&&Run.Cars[C].Covered())return true;
-    for(auto& S:Sites)if(S.Contains(Player,true))return true;
+    for(auto& S:Sites)if(!Run.Ruins.Contains(S.Id)&&S.Contains(Player,true))return true;
     FVector P=Player-FVector(Village,Rail(Village)+24,0);
     return P.Y>6&&P.Y<16&&P.X>-4&&P.X<8;
 }
@@ -103,7 +105,7 @@ bool FRailSession::Clear(FVector At)const
             if(C.Kind!=0&&X>1.06f&&X<4.32f&&Y>.74f&&Y<=1.87f)return false;
         }
     }
-    for(auto& S:Sites)if(S.Contains(At,false))return false;
+    for(auto& S:Sites)if(!Run.Ruins.Contains(S.Id)&&S.Contains(At,false))return false;
     FVector V=At-FVector(Village,Rail(Village)+24,0);
     if(V.Y>5.8f&&V.Y<16.2f&&V.X>-4.2f&&V.X<8.2f){
         if(V.Y>15.8f||V.X<-3.8f||V.X>7.8f)return false;
@@ -192,6 +194,14 @@ void FRailSession::Interact(bool Do)
                 Hint=TEXT("Подняться в вагон");
                 if(Do){Player=OnTrain(Centre(J),0,PLocal.Y<0?-1.14f:1.14f,Deck);Jump=0;}
             }
+        }else if(C.Kind==8){
+            Hint=Linked?TEXT("Вернуть погибшего товарища в строй"):TEXT("Медвагон · помощь экипажу в сети");
+            if(Do&&Linked){
+                bool Found=false;
+                for(TActorIterator<ARailEngine> It(Owner->GetWorld());It;++It)Found|=It->Unconscious;
+                if(Found)Owner->RequestAction(2,J);
+                else Say(TEXT("Все товарищи в строю"));
+            }
         }else if(C.Kind==4){
             Hint=TEXT("Отдохнуть до утра");
             if(Do){Run.Clock=0;Run.Day++;Run.Health=100;Enemies.Reset();Say(TEXT("Рассвет. Здоровье восстановлено."));}
@@ -228,7 +238,7 @@ void FRailSession::Supplies(int32 Id)
 void FRailSession::Fire()
 {
     if(Aboard||Flash>0||Run.Stock[5]<=0)return;
-    --Run.Stock[5];Flash=.12f;Audio(TEXT("shot"),false);
+    --Run.Stock[5];Flash=Online()->Job==3?.075f:.12f;Audio(TEXT("shot"),false);
     const FVector Dir=Camera.Vector();
     const FTrace Wall=TraceSurface(Eye,Dir,65);
     float Best=Wall.Distance;int Index=-1;
@@ -242,21 +252,35 @@ void FRailSession::Fire()
         const FVector Foot=Enemies[Index].At;
         Stain(TraceSurface(Foot+FVector(0,0,.92f),-FVector::UpVector,2.4f),true);
         if(Guest)Owner->RequestAction(1,Index);else Enemies.RemoveAtSwap(Index);
-    }else Stain(Wall,false);
+    }else{
+        Stain(Wall,false);
+        if(Wall.Body<=-2){
+            int Id=-2-Wall.Body;
+            if(Guest)Owner->Signal(3,Id,TEXT(""),Wall.At);
+            else HitHouse(Id,Wall.At);
+        }
+    }
 }
 void FRailSession::Encounter(float Dt)
 {
     if(Guest)return;
     Spawn-=Dt;
     bool Horde=Run.Day%4==0;
-    if(Night()>.6f&&Spawn<=0&&Enemies.Num()<(Horde?36:12)){
-        Spawn=Horde?.8f:3.1f;
+    if(Run.Danger&&Night()>.6f&&Spawn<=0&&Enemies.Num()<(Horde?36:12)){
+        Spawn=(Horde?.8f:3.1f)/(Run.Danger==2?1.7f:1.f);
         float A=FMath::FRandRange(0,2*PI);
         Enemies.Add({Player+FVector(21*FMath::Cos(A),21*FMath::Sin(A),-Player.Z),0});
     }
     for(int I=Enemies.Num()-1;I>=0;--I){
         auto& Z=Enemies[I];
-        float D=Gap(Player,Z.At);
+        ARailEngine* Target=nullptr;
+        FVector Goal=Player;
+        float D=Down?1.e5f:Gap(Player,Z.At);
+        if(Linked)for(TActorIterator<ARailEngine> It(Owner->GetWorld());It;++It){
+            if(*It==Owner||It->Unconscious||It->Seat<0)continue;
+            float Dist=Gap(It->CrewPos,Z.At);
+            if(Dist<D){Target=*It;Goal=It->CrewPos;D=Dist;}
+        }
         if(D>88){Enemies.RemoveAtSwap(I);continue;}
         float Rel=Z.At.X-Run.Train;
         float Side=Z.At.Y-Rail(Z.At.X);
@@ -266,12 +290,16 @@ void FRailSession::Encounter(float Dt)
             Enemies.RemoveAtSwap(I);continue;
         }
         Z.Cool-=Dt;
-        FVector Next=Z.At+(Player-Z.At).GetSafeNormal2D()*Dt*(Horde?2.3f:1.75f);
+        FVector Next=Z.At+(Goal-Z.At).GetSafeNormal2D()*Dt*(Horde?2.3f:1.75f);
         if(D>1.05f&&Clear(Next)&&(!Near||FMath::Abs(Next.Y-Rail(Next.X))>=FMath::Abs(Side)))Z.At=Next;
         Z.At.Z=Ground(Z.At.X,Z.At.Y);
         if(Z.Cool>0)continue;
-        if(!Aboard&&D<1.6f&&FMath::Abs(Player.Z-Z.At.Z)<1.4f&&!Inside()){
-            Run.Health-=9;Z.Cool=1.3f;
+        int Bite=Run.Danger==2?15:9;
+        if(Target&&!Target->InCab&&D<1.6f&&FMath::Abs(Goal.Z-Z.At.Z)<1.4f&&
+           !Sites.ContainsByPredicate([&](const FRailSite& S){return !Run.Ruins.Contains(S.Id)&&S.Contains(Goal,true);})){
+            Target->FirstAid(-Bite,-1);Z.Cool=1.3f;
+        }else if(!Target&&!Down&&!Aboard&&D<1.6f&&FMath::Abs(Player.Z-Z.At.Z)<1.4f&&!Inside()){
+            Run.Health-=Bite;Z.Cool=1.3f;
             if(VoiceDelay<=0){Audio(TEXT("zombie-hit"));VoiceDelay=60;}
         }else if(Near){Run.Condition=FMath::Max(0.f,Run.Condition-1);Z.Cool=2;}
     }
@@ -285,23 +313,30 @@ void FRailSession::Simulate(const FRailInput& I,float Dt)
         if(Before>10.55f&&Note<=10.55f)Say(TEXT("Они ночью в школу влезли. Мы через кухню, в окно."),5.18f);
         if(Before>5.37f&&Note<=5.37f)Say(TEXT("Идём по шпалам на север. У ретранслятора я тебя вызову."),5.37f);
     }
-    Run.Clock+=Dt;
+    Run.Clock+=Dt*(Run.DayRate==0?.5f:Run.DayRate==2?2.f:1.f);
     if(Run.Clock>=160){Run.Clock-=160;Run.Day++;}
-    Run.Weather=FMath::Fmod(Run.Weather+Dt,97.f);
+    Run.Weather=Run.SkyMode==1?0.f:Run.SkyMode==2?36.f:FMath::Fmod(Run.Weather+Dt,97.f);
+    bool Rain=Run.Weather>28&&Run.Weather<52;
+    Run.Mud=FMath::Clamp(Run.Mud+Dt*(Speed*(Rain?.00081f:.00013f)-(Rain?.006f:0.f)),0.f,1.f);
     Run.Food=FMath::Max(0.f,Run.Food-Dt*.25f);
     Run.Water=FMath::Max(0.f,Run.Water-Dt*((Run.Weather>28&&Run.Weather<52&&!Inside())?.79f:.36f));
     if(!Run.Food||!Run.Water)Run.Health-=Dt*2;
-    Run.Battery=FMath::Clamp(Run.Battery+Dt*((Speed>1||Has(7))?1.f:Run.Lights?-.24f:0),0.f,100.f);
+    bool Electric=Run.Motor==2;
+    float Supply=Has(7)?1.8f:Electric?(Speed<.2f?.47f:0.f):Speed>1?1.f:0.f;
+    Run.Battery=FMath::Clamp(Run.Battery+Dt*(Supply-(Run.Lights?.24f:0.f)),0.f,100.f);
     if(Lamp){Run.Charge-=Dt*.55f;if(Run.Charge<=0){Lamp=false;Run.Charge=0;}}
     for(auto& Car:Run.Cars)if(Car.Crop>=0)Car.Crop=FMath::Min(60.f,Car.Crop+Dt);
     Yaw=FRotator::NormalizeAxis(Yaw+I.DX*.018f*Options[7]);
     Pitch=FMath::Clamp(Pitch-I.DY*.018f*Options[7],-78.f,78.f);
-    auto Down=[&](int Key){return int(I.Held[Keys[Key]]);};
+    auto HeldKey=[&](int Key){return int(I.Held[Keys[Key]]);};
     if(Aboard&&Guest){Player={Run.Train,Rail(Run.Train),Deck};}
     else if(Aboard){
-        float Top=Run.Reverse?10.f:Run.Condition<20?9.f:30.f+Run.Upgrade*3;
-        float Throttle=Down(0)&&Run.Fuel>0?13.f:-1.6f;
-        Speed=FMath::Clamp(Speed+Dt*(Down(1)?-20.f:Throttle),0.f,Top);
+        float Top=Run.Reverse?10.f:Run.Condition<20?9.f:(Electric?38.f:Run.Motor?34.f:30.f)+Run.Upgrade*3;
+        float Power=HeldKey(0)?1.f:FMath::Max(I.StickY,0.f);
+        float Brake=HeldKey(1)?1.f:FMath::Max(-I.StickY,0.f);
+        float Throttle=Power>0&&(Electric?Run.Battery>0:Run.Fuel>0)?
+            Power*(Electric?17.f:Run.Motor?11.f:13.f)*(Online()->Job==0?1.18f:1.f):-1.6f;
+        Speed=FMath::Clamp(Speed+Dt*(Brake>0?-20.f*Brake:Throttle),0.f,Top);
         float Travel=Speed*Dt;
         float Target=FMath::Max(0.f,Run.Train+(Run.Reverse?-Travel:Travel));
         for(auto& C:Run.Park)if(Target-FirstCar-Run.Cars.Num()*PitchCar<C.Parked){Target=C.Parked+FirstCar+Run.Cars.Num()*PitchCar;Speed=0;}
@@ -311,7 +346,8 @@ void FRailSession::Simulate(const FRailInput& I,float Dt)
         }
         Run.Train=Target;
         Run.Condition=FMath::Max(0.f,Run.Condition-Travel*.004f);
-        Run.Fuel=FMath::Max(0.f,Run.Fuel-Travel*(Run.Condition<35?.032f:.014f));
+        if(Electric)Run.Battery=FMath::Clamp(Run.Battery+Travel*(Brake>0?.012f*Brake:-.023f),0.f,100.f);
+        else Run.Fuel=FMath::Max(0.f,Run.Fuel-Travel*(Run.Condition<35?.032f:Run.Motor?.009f:.014f));
         Player={Target,Rail(Target),Deck};
         if(Run.Stage==0&&Target>=100){
             Run.Stage=1;Audio(TEXT("lida-radio"));Say(TEXT("Коль, у Северной тормозни. Я тебе на площади оставила…"),5);
@@ -324,8 +360,13 @@ void FRailSession::Simulate(const FRailInput& I,float Dt)
         Roll-=Dt;
     }else{
         FRotator R(0,Yaw,0);
-        FVector Dir=R.RotateVector(FVector(Down(0)-Down(1),Down(3)-Down(2),0)).GetSafeNormal();
-        FVector Step=Dir*Dt*(Riding?12.f:I.Held[Keys[RailKey::Sprint]]?7.f:4.5f);
+        FVector Dir=R.RotateVector(FVector(HeldKey(0)-HeldKey(1),HeldKey(3)-HeldKey(2),0)).GetSafeNormal();
+        float SpeedLimit=Riding?12.f:I.Held[Keys[RailKey::Sprint]]?7.f:4.5f;
+        if(I.StickX!=0||I.StickY!=0){
+            Dir=R.RotateVector(FVector(I.StickY,I.StickX,0));
+            SpeedLimit=Riding?12.f:5.7f+1.3f*FMath::SmoothStep(.78f,1.f,Dir.Size());
+        }
+        FVector Step=Dir*Dt*SpeedLimit;
         FVector X=Player+FVector(Step.X,0,0);if(Clear(X))Player=X;
         FVector Y=Player+FVector(0,Step.Y,0);if(Clear(Y))Player=Y;
         float Floor=TrainFloor(Player);
@@ -337,5 +378,11 @@ void FRailSession::Simulate(const FRailInput& I,float Dt)
         }
     }
     Encounter(Dt);Interact(false);
-    if(Run.Health<=0){Run.Health=0;Menu(11);}
+    if(Run.Health<=0){
+        Run.Health=0;
+        if(Linked&&Has(8)){
+            Down=true;Aboard=false;CrewMenu=0;
+            Owner->Signal(4,0,TEXT(""),Player);
+        }else Menu(11);
+    }
 }

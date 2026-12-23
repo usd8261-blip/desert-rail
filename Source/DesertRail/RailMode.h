@@ -59,6 +59,19 @@ class ARailEngine : public APawn
     GENERATED_BODY()
 public:
     ARailEngine();
+    UPROPERTY(Replicated) FString CrewNick;
+    UPROPERTY(Replicated) FString CrewId;
+    UPROPERTY(Replicated) int32 Profession=0;
+    UPROPERTY(Replicated) bool Unconscious=false;
+    UPROPERTY(Replicated) bool Walking=false;
+    UPROPERTY(Replicated) int32 Seat=-1;
+    UFUNCTION(Server,Reliable) void Identify(const FString& Nick,const FString& PublicId,int32 Job);
+    UFUNCTION(Server,Reliable) void Signal(int32 Kind,int32 Arg,const FString& Line,FVector Point);
+    UFUNCTION(NetMulticast,Reliable) void Relay(int32 Kind,int32 Arg,const FString& Line,FVector Point);
+    UFUNCTION(Client,Reliable) void FirstAid(int32 Hp,int32 Car);
+    int Gesture=0;
+    float GestureEnd=0,SignalAt=-1,Stride=0,LastBreak=-1;
+    FVector SmoothPos=FVector::ZeroVector;
     UPROPERTY(Replicated) FVector CrewPos;
     UPROPERTY(Replicated) float CrewYaw=0;
     UPROPERTY(Replicated) bool InCab=false;

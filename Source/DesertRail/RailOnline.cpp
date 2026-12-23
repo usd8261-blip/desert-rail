@@ -10,7 +10,7 @@ void RailDeviceLogin(URailOnline* Online,bool Host);
 
 namespace {
 const FName RailBuild(TEXT("RAILBUILD")),RailNick(TEXT("RAILNICK"));
-const FString RailProtocol(TEXT("DesertRail-UE427-1"));
+const FString RailProtocol(TEXT("DesertRail-UE427-2"));
 bool ValidNick(const FString& Value){
     if(Value.IsEmpty()||Value.Len()>12)return false;
     for(TCHAR C:Value)if(!FChar::IsAlnum(C))return false;
@@ -21,6 +21,12 @@ bool ValidNick(const FString& Value){
 void URailOnline::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
+    GConfig->GetString(TEXT("RailProfile"),TEXT("PublicId"),PublicId,GGameUserSettingsIni);
+    if(PublicId.Len()!=32)PublicId=FGuid::NewGuid().ToString();
+    GConfig->GetArray(TEXT("RailProfile"),TEXT("CrewFriends"),Friends,GGameUserSettingsIni);
+    GConfig->GetInt(TEXT("RailProfile"),TEXT("Profession"),Job,GGameUserSettingsIni);
+    Job=FMath::Clamp(Job,0,3);
+    ProfileSave();
     GConfig->GetString(TEXT("RailProfile"),TEXT("Nick"),Nick,GGameUserSettingsIni);
     if(!ValidNick(Nick))Nick=FString::Printf(TEXT("DRIVER%d"),FMath::RandRange(1000,9999));
     GConfig->SetString(TEXT("RailProfile"),TEXT("Nick"),*Nick,GGameUserSettingsIni);
@@ -39,6 +45,19 @@ void URailOnline::Deinitialize()
     ClearCallbacks();
     Sessions.Reset();Identity.Reset();
     Super::Deinitialize();
+}
+void URailOnline::ProfileSave()
+{
+    GConfig->SetString(TEXT("RailProfile"),TEXT("PublicId"),*PublicId,GGameUserSettingsIni);
+    GConfig->SetArray(TEXT("RailProfile"),TEXT("CrewFriends"),Friends,GGameUserSettingsIni);
+    GConfig->SetInt(TEXT("RailProfile"),TEXT("Profession"),Job,GGameUserSettingsIni);
+    GConfig->Flush(false,GGameUserSettingsIni);
+}
+FString URailOnline::RoomId(int Index)const
+{
+    FString Id;
+    if(Results.IsValidIndex(Index))Results[Index].Session.SessionSettings.Get(FName(TEXT("RAILGUID")),Id);
+    return Id;
 }
 void URailOnline::Failed(UWorld* World,UNetDriver* Driver,ENetworkFailure::Type Kind,const FString& Error)
 {
@@ -64,6 +83,7 @@ void URailOnline::ClearCallbacks()
 }
 void URailOnline::Leave()
 {
+    JoinTarget.Reset();FriendTarget.Reset();
     Cancelled=true;
     EditingNick=false;
     ReadyToHost=Travelling=false;
@@ -99,6 +119,7 @@ bool URailOnline::Available()const
 void URailOnline::Choose(ERoute NewRoute,bool Host)
 {
     if(Busy())return;
+    FriendTarget.Reset();JoinTarget.Reset();
     Route=NewRoute;
     Results.Reset();Selected=0;Status.Reset();ActiveCode.Reset();
     Sessions.Reset();Identity.Reset();Cancelled=false;
@@ -155,6 +176,7 @@ void URailOnline::OpenRoom()
     Settings.bUseLobbiesIfAvailable=Settings.bUsesPresence=Route==Epic;
     Settings.bShouldAdvertise=Settings.bAllowJoinInProgress=true;
     Settings.NumPublicConnections=4;
+    Settings.Set(FName(TEXT("RAILGUID")),PublicId,EOnlineDataAdvertisementType::ViaOnlineService);
     Settings.Set(RailNick,Nick,EOnlineDataAdvertisementType::ViaOnlineService);
     Settings.Set(RailBuild,RailProtocol,EOnlineDataAdvertisementType::ViaOnlineService);
     Pending=Creating;Cancelled=false;Status=TEXT("Открываем рейс…");
@@ -195,6 +217,21 @@ void URailOnline::Found(bool Ok)
             Settings.Get(RailNick,Label)&&ValidNick(Label)&&
             Settings.bIsLANMatch==(Route==Local)&&Hit.Session.NumOpenPublicConnections>0)
             Results.Add(Hit);
+    }
+    if(!FriendTarget.IsEmpty()){
+        int Match=INDEX_NONE;
+        for(int I=0;I<Results.Num();I++)if(RoomId(I)==FriendTarget)Match=I;
+        FriendTarget.Reset();
+        if(Match!=INDEX_NONE){Selected=Match;Status=TEXT("Друг найден. Введите код рейса");}
+        else Status=TEXT("У друга нет открытого рейса");
+        return;
+    }
+    if(!JoinTarget.IsEmpty()){
+        int FoundIndex=INDEX_NONE;
+        for(int I=0;I<Results.Num();I++)if(RoomId(I)==JoinTarget)FoundIndex=I;
+        JoinTarget.Reset();
+        if(FoundIndex!=INDEX_NONE){Selected=FoundIndex;JoinRoom();return;}
+        Status=TEXT("Рейс недоступен. Повторите поиск позже");return;
     }
     if(!Results.Num())Status=TEXT("Рейсов пока нет. Обнови список");
     UE_LOG(LogTemp,Display,TEXT("RAIL_SEARCH results=%d"),Results.Num());
